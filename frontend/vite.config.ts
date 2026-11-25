@@ -29,6 +29,6 @@ export default defineConfig({
         changeOrigin: true,
       },
     },
-    allowedHosts: ['.monkeycode-ai.live', '.monkeycode-ai.online'],
+    allowedHosts: ['.monkeycode-ai.live', '.monkeycode-ai.online', '.prod-runtime.all-hands.dev'],
   },
 })
