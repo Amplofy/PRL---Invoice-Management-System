@@ -152,7 +152,6 @@ export default function SelectMenu({
                   aria-selected={isSel}
                   disabled={opt.disabled}
                   className={`menu-item${isSel ? ' is-selected' : ''}${idx === active ? ' is-active' : ''}`}
-                  style={{ ['--i' as string]: String(idx) }}
                   onMouseEnter={() => setActive(idx)}
                   onClick={() => pick(opt)}
                 >

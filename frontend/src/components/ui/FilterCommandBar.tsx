@@ -141,7 +141,7 @@ export default function FilterCommandBar({ suggestions, dimMeta, activeKeys, onT
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
-            className="filter-command-panel glass-strong pop-in fixed z-50 max-h-80 overflow-y-auto rounded-xl p-1.5 shadow-xl"
+            className="glass-strong fixed z-50 max-h-80 overflow-y-auto rounded-xl p-1.5 shadow-xl"
             style={{ top: rect.top, left: rect.left, width: Math.max(rect.width, 340) }}
           >
             {filtered.length === 0 && (
@@ -163,14 +163,14 @@ export default function FilterCommandBar({ suggestions, dimMeta, activeKeys, onT
                     return (
                       <button
                         key={`${s.dim}:${s.value}`}
-                        className={`command-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm ${
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm ${
                           active
                             ? 'font-semibold'
                             : idx === activeIdx
                               ? 'bg-[var(--bg)]'
                               : 'hover:bg-[var(--bg)]'
                         }`}
-                        style={{ ...(active ? { background: `${meta.color}1e` } : {}), ['--i' as string]: String(idx) }}
+                        style={active ? { background: `${meta.color}1e` } : undefined}
                         onMouseEnter={() => setActiveIdx(idx)}
                         onClick={() => choose(s)}
                       >

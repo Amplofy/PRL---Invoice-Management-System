@@ -27,7 +27,6 @@ export function MixWave({
           />
         ))
       )}
-      <span className="mix-wave-scan" aria-hidden />
     </div>
   )
 }
@@ -43,9 +42,6 @@ export function ChartStage({
 }) {
   return (
     <div className={`chart-stage ${className}`}>
-      <span className="chart-live-tag" aria-hidden>
-        <span className="live-pill-dot" /> LIVE
-      </span>
       <div className="chart-stage-plot">{children}</div>
     </div>
   )

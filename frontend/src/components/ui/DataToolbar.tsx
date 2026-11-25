@@ -37,7 +37,7 @@ interface DataToolbarProps {
 
 export default function DataToolbar({ leading, search, filters, sort, onExport, exportLabel, resultsCount, filterBar, children }: DataToolbarProps) {
   return (
-    <div className="glass data-toolbar p-3.5">
+    <div className="glass p-3.5">
       <div className="flex flex-wrap items-center gap-2.5">
         {leading}
         {search && (

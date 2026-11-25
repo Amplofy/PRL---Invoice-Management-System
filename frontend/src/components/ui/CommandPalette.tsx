@@ -98,8 +98,7 @@ export default function CommandPalette({ open, onClose, items }: CommandPaletteP
                 else if (item.path) navigate(item.path)
                 onClose()
               }}
-              style={{ ['--i' as string]: String(i) }}
-              className={`command-item flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition ${
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition ${
                 i === index ? 'bg-[var(--surface-hover)]' : ''
               }`}
             >

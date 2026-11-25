@@ -32,7 +32,6 @@ import { initials } from '../lib/format'
 import BrandLogo from './BrandLogo'
 import { SidebarNav } from './Sidebar'
 import { MasterAccessButton } from '../lib/masterAccess'
-import LivePill from './ui/LivePill'
 
 const TITLES: Record<string, string> = {
   '/': 'Overview',
@@ -167,7 +166,6 @@ export default function Header() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2 md:gap-2.5">
-          <LivePill showAge={false} className="hidden xl:inline-flex" />
           <LiveClock />
           <button
             onClick={() => setPaletteOpen(true)}
@@ -219,7 +217,6 @@ export default function Header() {
             </button>
           </div>
         </div>
-        <span className="header-energy-line" aria-hidden />
       </div>
       </header>
       <div className="app-chrome-spacer" aria-hidden />

@@ -101,7 +101,6 @@ export default function KpiCard({
       onMouseLeave={onLeave}
     >
       <div className="accent-bar" />
-      <span className="kpi-rail" aria-hidden />
       <div className="flex items-start justify-between">
         <div className="text-[0.75rem] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
           {label}

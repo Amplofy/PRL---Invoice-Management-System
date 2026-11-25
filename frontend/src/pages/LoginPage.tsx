@@ -21,7 +21,6 @@ import { apiPost, ApiError } from '../lib/api'
 import { useToast } from '../components/ui/Toast'
 import BrandLogo from '../components/BrandLogo'
 import PRLFlame from '../components/ui/PRLFlame'
-import LivePill from '../components/ui/LivePill'
 
 const CAPABILITIES: Array<{ icon: ComponentType<{ size?: number }>; title: string; text: string }> = [
   {
@@ -130,7 +129,7 @@ function AuthPanel() {
   }
 
   return (
-    <div className="login-card glass-strong reveal in-view w-full max-w-[420px]">
+    <div className="glass-strong reveal in-view w-full max-w-[420px]">
       <div className="px-7 pb-7 pt-8 sm:px-9">
         <div className="flex items-center gap-3">
           <BrandLogo size={46} />
@@ -142,10 +141,7 @@ function AuthPanel() {
           </div>
         </div>
 
-        <div className="mt-7 flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-extrabold tracking-tight">Welcome back</h1>
-          <LivePill label="Secure" showAge={false} />
-        </div>
+        <h1 className="mt-7 text-2xl font-extrabold tracking-tight">Welcome back</h1>
         <p className="mt-1 text-sm text-[var(--text-muted)]">Sign in to your workspace to continue.</p>
 
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
@@ -189,7 +185,7 @@ function AuthPanel() {
             </div>
           </label>
 
-          <button type="submit" disabled={loading} className="btn btn-primary login-cta w-full justify-center py-3!">
+          <button type="submit" disabled={loading} className="btn btn-primary w-full justify-center py-3!">
             {loading ? (
               <span className="flex items-center gap-2">
                 <PRLFlame size={18} />
@@ -257,7 +253,7 @@ export default function LoginPage() {
   return (
     <div className="relative z-10 flex min-h-dvh">
       {/* Brand panel — facility photo as the full background under a PRL-blue scrim */}
-      <aside className="login-brand relative hidden w-[44%] flex-col overflow-hidden lg:flex">
+      <aside className="relative hidden w-[44%] flex-col overflow-hidden lg:flex">
         <img
           src="/brand/prl-refinery.jpg"
           alt="Pakistan Refinery Ltd facility"
@@ -270,16 +266,6 @@ export default function LoginPage() {
               'linear-gradient(170deg, rgba(30,32,90,0.86) 0%, rgba(38,40,105,0.74) 48%, rgba(22,23,70,0.9) 100%)',
           }}
         />
-        <div className="login-energy" aria-hidden>
-          <span className="login-orb login-orb-a" />
-          <span className="login-orb login-orb-b" />
-          <span className="login-orb login-orb-c" />
-          <svg viewBox="0 0 1000 260" preserveAspectRatio="none">
-            <path className="login-wave login-wave-a" d="M0 168 C 140 112, 250 214, 390 158 S 640 96, 760 150 S 900 202, 1000 142" />
-            <path className="login-wave login-wave-b" d="M0 204 C 160 150, 270 244, 420 190 S 660 136, 790 184 S 920 228, 1000 176" />
-            <path className="login-wave login-wave-c" d="M0 132 C 120 86, 260 178, 400 124 S 650 66, 780 118 S 920 160, 1000 108" />
-          </svg>
-        </div>
 
         <div className="relative z-10 flex flex-1 flex-col p-10 xl:p-14">
           <div className="flex flex-1 items-center">
@@ -304,7 +290,7 @@ export default function LoginPage() {
 
               <div className="mt-9 grid grid-cols-2 gap-x-6 gap-y-5">
                 {CAPABILITIES.map(({ icon: Icon, title, text }) => (
-                  <div key={title} className="login-feature flex items-start gap-3">
+                  <div key={title} className="flex items-start gap-3">
                     <span
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white"
                       style={{ background: 'linear-gradient(135deg, rgba(99,102,241,0.85), rgba(139,92,246,0.85))' }}
