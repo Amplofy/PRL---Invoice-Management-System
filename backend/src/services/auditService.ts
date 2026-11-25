@@ -1,5 +1,6 @@
 import { getSupabase } from '../config/supabase.js'
 import { currentActor } from './requestContext.js'
+import { getBooleanSetting } from './settingsService.js'
 
 export async function audit(
   action: string,
@@ -9,6 +10,7 @@ export async function audit(
   user?: string
 ): Promise<void> {
   try {
+    if (!(await getBooleanSetting('enable_audit', true))) return
     const supabase = getSupabase()
     await supabase.from('audit_log').insert({
       user_email: user ?? currentActor() ?? null,

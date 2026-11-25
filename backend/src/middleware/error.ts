@@ -32,8 +32,8 @@ export function errorHandler(
   _next: NextFunction
 ): void {
   const e = err as { status?: number; message?: string }
-  const status = e.status || 500
-  const message = e.message || 'Internal server error'
+  const status = e.status && e.status >= 400 && e.status <= 599 ? e.status : 500
   if (status >= 500) console.error('[error]', err)
+  const message = status >= 500 ? 'Internal server error' : e.message || 'Request failed'
   res.status(status).json({ error: message })
 }

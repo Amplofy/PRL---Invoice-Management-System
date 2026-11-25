@@ -2,7 +2,8 @@ import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
 import { authRequired, requirePermission, requireRole } from '../middleware/auth.js'
 import { invoiceBudgetFy, LOCKED_FY_MESSAGE, writeBlocked, writeBlockedFy } from '../services/fyLock.js'
-import { accrualForFy, invoiceAccrualAmount, isBudgetIncrease } from '../services/accrual.js'
+import { accrualForFy, invoiceAccrualAmount, isAccrualOpenStatus, isBudgetIncrease } from '../services/accrual.js'
+import { hasMasterAccess } from '../services/masterAccess.js'
 import { vendorsAsList } from '../services/embed.js'
 import {
   createCustomRole,
@@ -152,13 +153,12 @@ async function attachContractServices<T extends { id: string }>(contracts: T[]) 
 // -------------------------------------------------------------
 // Vendors
 // -------------------------------------------------------------
-masterRouter.get('/vendors', authRequired, async (_req, res, next) => {
+masterRouter.get('/vendors', authRequired, requirePermission('contract.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('vendors').select('*').order('name')
     if (error) {
-      res.status(500).json({ error: `Failed to load vendors: ${error?.message}` })
-      return
+      throw new Error(`Failed to load vendors: ${error?.message}`)
     }
     res.json({ vendors: await attachVendorEmails((data ?? []) as Array<{ id: string }>) })
   } catch (err) {
@@ -256,7 +256,7 @@ masterRouter.delete('/vendors/:id', authRequired, requireRole('admin'), async (r
 // -------------------------------------------------------------
 // Contracts
 // -------------------------------------------------------------
-masterRouter.get('/contracts', authRequired, async (_req, res, next) => {
+masterRouter.get('/contracts', authRequired, requirePermission('contract.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -264,8 +264,7 @@ masterRouter.get('/contracts', authRequired, async (_req, res, next) => {
       .select('*, vendors(name, email)')
       .order('contract_no')
     if (error) {
-      res.status(500).json({ error: `Failed to load contracts: ${error?.message}` })
-      return
+      throw new Error(`Failed to load contracts: ${error?.message}`)
     }
     const rows = (data ?? []).map((c) => ({ ...c, vendors: vendorsAsList((c as { vendors?: unknown }).vendors) }))
     res.json({ contracts: await attachContractServices(rows as Array<{ id: string }>) })
@@ -378,13 +377,12 @@ masterRouter.delete('/contracts/:id', authRequired, requireRole('admin'), async 
 // -------------------------------------------------------------
 // Service matrix
 // -------------------------------------------------------------
-masterRouter.get('/service-matrix', authRequired, async (_req, res, next) => {
+masterRouter.get('/service-matrix', authRequired, requirePermission('contract.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('service_matrix').select('*').order('t1')
     if (error) {
-      res.status(500).json({ error: `Failed to load service matrix: ${error?.message}` })
-      return
+      throw new Error(`Failed to load service matrix: ${error?.message}`)
     }
     res.json({ serviceMatrix: data ?? [] })
   } catch (err) {
@@ -464,13 +462,12 @@ masterRouter.delete('/service-matrix/:id', authRequired, requireRole('admin'), a
 // -------------------------------------------------------------
 // Cost elements
 // -------------------------------------------------------------
-masterRouter.get('/cost-elements', authRequired, async (_req, res, next) => {
+masterRouter.get('/cost-elements', authRequired, requirePermission('invoice.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('cost_elements').select('*').order('code')
     if (error) {
-      res.status(500).json({ error: `Failed to load cost elements: ${error?.message}` })
-      return
+      throw new Error(`Failed to load cost elements: ${error?.message}`)
     }
     res.json({ costElements: data ?? [] })
   } catch (err) {
@@ -567,7 +564,12 @@ masterRouter.get('/users', authRequired, requirePermission('users.manage', 'role
 masterRouter.post('/users', authRequired, requirePermission('users.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const user = await createDirectoryUser(req.body ?? {}, actor.email)
+    const user = await createDirectoryUser(req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.status(201).json({ user })
   } catch (err) {
     next(err)
@@ -577,12 +579,12 @@ masterRouter.post('/users', authRequired, requirePermission('users.manage'), asy
 masterRouter.put('/users/:id', authRequired, requirePermission('users.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const user = await updateDirectoryUser(
-      String(req.params.id),
-      req.body ?? {},
-      { id: actor.id, email: actor.email },
-      actor.email,
-    )
+    const user = await updateDirectoryUser(String(req.params.id), req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ user })
   } catch (err) {
     next(err)
@@ -592,14 +594,19 @@ masterRouter.put('/users/:id', authRequired, requirePermission('users.manage'), 
 masterRouter.delete('/users/:id', authRequired, requirePermission('users.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    await deleteDirectoryUser(String(req.params.id), { id: actor.id, email: actor.email }, actor.email)
+    await deleteDirectoryUser(String(req.params.id), {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ ok: true })
   } catch (err) {
     next(err)
   }
 })
 
-masterRouter.get('/roles', authRequired, async (_req, res, next) => {
+masterRouter.get('/roles', authRequired, requirePermission('users.manage', 'roles.manage'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -607,8 +614,7 @@ masterRouter.get('/roles', authRequired, async (_req, res, next) => {
       .select('*, role_permissions(permission_id)')
       .order('name')
     if (error) {
-      res.status(500).json({ error: `Failed to load roles: ${error?.message}` })
-      return
+      throw new Error(`Failed to load roles: ${error?.message}`)
     }
     res.json({ roles: data ?? [] })
   } catch (err) {
@@ -616,13 +622,12 @@ masterRouter.get('/roles', authRequired, async (_req, res, next) => {
   }
 })
 
-masterRouter.get('/permissions', authRequired, async (_req, res, next) => {
+masterRouter.get('/permissions', authRequired, requirePermission('users.manage', 'roles.manage'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('permissions').select('*').order('category')
     if (error) {
-      res.status(500).json({ error: `Failed to load permissions: ${error?.message}` })
-      return
+      throw new Error(`Failed to load permissions: ${error?.message}`)
     }
     res.json({ permissions: data ?? [] })
   } catch (err) {
@@ -633,7 +638,12 @@ masterRouter.get('/permissions', authRequired, async (_req, res, next) => {
 masterRouter.post('/roles', authRequired, requirePermission('roles.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const role = await createCustomRole(req.body ?? {}, actor.email)
+    const role = await createCustomRole(req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.status(201).json({ role })
   } catch (err) {
     next(err)
@@ -643,7 +653,12 @@ masterRouter.post('/roles', authRequired, requirePermission('roles.manage'), asy
 masterRouter.put('/roles/:id', authRequired, requirePermission('roles.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const role = await updateCustomRole(String(req.params.id), req.body ?? {}, actor.email)
+    const role = await updateCustomRole(String(req.params.id), req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ role })
   } catch (err) {
     next(err)
@@ -653,14 +668,19 @@ masterRouter.put('/roles/:id', authRequired, requirePermission('roles.manage'), 
 masterRouter.delete('/roles/:id', authRequired, requirePermission('roles.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    await deleteCustomRole(String(req.params.id), actor.email)
+    await deleteCustomRole(String(req.params.id), {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ ok: true })
   } catch (err) {
     next(err)
   }
 })
 
-masterRouter.get('/audit-log', authRequired, async (_req, res, next) => {
+masterRouter.get('/audit-log', authRequired, requirePermission('audit.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -669,8 +689,7 @@ masterRouter.get('/audit-log', authRequired, async (_req, res, next) => {
       .order('timestamp', { ascending: false })
       .limit(200)
     if (error) {
-      res.status(500).json({ error: `Failed to load audit log: ${error?.message}` })
-      return
+      throw new Error(`Failed to load audit log: ${error?.message}`)
     }
     res.json({ auditLog: data ?? [] })
   } catch (err) {
@@ -710,7 +729,7 @@ function parseBudgetLines(raw: string | null | undefined): BudgetLine[] {
   }
 }
 
-masterRouter.get('/budgets', authRequired, async (_req, res, next) => {
+masterRouter.get('/budgets', authRequired, requirePermission('reports.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -719,8 +738,7 @@ masterRouter.get('/budgets', authRequired, async (_req, res, next) => {
       .eq('key', BUDGET_SETTING_KEY)
       .maybeSingle()
     if (error) {
-      res.status(500).json({ error: `Failed to load budgets: ${error.message}` })
-      return
+      throw new Error(`Failed to load budgets: ${error.message}`)
     }
     res.json({ budgets: parseBudgetLines(data?.value) })
   } catch (err) {
@@ -747,8 +765,7 @@ masterRouter.put('/budgets', authRequired, requireRole('admin'), async (req, res
       .eq('key', BUDGET_SETTING_KEY)
       .maybeSingle()
     if (loadError) {
-      res.status(500).json({ error: `Failed to load budgets: ${loadError.message}` })
-      return
+      throw new Error(`Failed to load budgets: ${loadError.message}`)
     }
     const stored = parseBudgetLines(existing?.value)
     const previous = stored.filter((row) => row.fy === fy)
@@ -774,7 +791,7 @@ masterRouter.put('/budgets', authRequired, requireRole('admin'), async (req, res
       const old = previous.find((x) => x.cost_element.toUpperCase() === row.cost_element.toUpperCase())
       return isBudgetIncrease(old?.amount, row.amount)
     })
-    const master = Boolean(req.body?.masterAccess)
+    const master = hasMasterAccess(req)
     if (increasing && !master) {
       res.status(403).json({
         error: 'Budget increase requires Master Access',
@@ -850,7 +867,7 @@ async function loadAccrualSnapshot(fy: string) {
   }))
   const snap = accrualForFy(fy, invoices, shapedPos, override)
   const unpaidInvoices = invoices
-    .filter((i) => invoiceBudgetFy(i) === fy && String(i.status ?? '') !== 'Paid')
+    .filter((i) => invoiceBudgetFy(i) === fy && isAccrualOpenStatus(i.status))
     .map((i) => ({
       id: i.id,
       invoice_no: i.invoice_no,
@@ -863,7 +880,7 @@ async function loadAccrualSnapshot(fy: string) {
   return { ...snap, invoices: unpaidInvoices }
 }
 
-masterRouter.get('/accruals', authRequired, async (req, res, next) => {
+masterRouter.get('/accruals', authRequired, requirePermission('reports.view'), async (req, res, next) => {
   try {
     const fy = String(req.query?.fy ?? '').trim()
     if (!fy) {
@@ -887,7 +904,7 @@ masterRouter.put('/accruals', authRequired, requireRole('admin'), async (req, re
       res.status(400).json({ error: 'fy is required' })
       return
     }
-    if (!req.body?.masterAccess) {
+    if (!hasMasterAccess(req)) {
       res.status(403).json({ error: 'Accrual override requires Master Access', code: 'MASTER_ACCESS_REQUIRED' })
       return
     }
@@ -907,8 +924,7 @@ masterRouter.put('/accruals', authRequired, requireRole('admin'), async (req, re
       .eq('key', ACCRUAL_SETTING_KEY)
       .maybeSingle()
     if (loadError) {
-      res.status(500).json({ error: `Failed to load accruals: ${loadError.message}` })
-      return
+      throw new Error(`Failed to load accruals: ${loadError.message}`)
     }
     const next = parseAccrualOverrides(existing?.value).filter((row) => row.fy !== fy)
     if (override != null) next.push({ fy, amount: override })

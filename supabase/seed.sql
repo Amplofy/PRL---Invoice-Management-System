@@ -25,6 +25,7 @@ insert into public.permissions (id, name, category) values
   ('compare.data',        'Compare Documents',      'Data'),
   ('followup.send',       'Send Follow-up Emails',  'Data'),
   ('reports.view',        'View Reports',           'Reports'),
+  ('audit.view',          'View Audit Log',         'Reports'),
   ('users.manage',        'Manage Users',           'Administration'),
   ('roles.manage',        'Manage Roles',           'Administration'),
   ('settings.manage',     'Manage Settings',        'Administration')
@@ -56,7 +57,9 @@ insert into public.role_permissions (role_id, permission_id) values
   ('00000000-0000-0000-0000-000000000002', 'invoice.approve'),
   ('00000000-0000-0000-0000-000000000002', 'invoice.reject'),
   ('00000000-0000-0000-0000-000000000002', 'contract.view'),
-  ('00000000-0000-0000-0000-000000000002', 'reports.view')
+  ('00000000-0000-0000-0000-000000000002', 'reports.view'),
+  ('00000000-0000-0000-0000-000000000002', 'compare.data'),
+  ('00000000-0000-0000-0000-000000000002', 'followup.send')
 on conflict do nothing;
 
 -- processor
@@ -65,7 +68,9 @@ insert into public.role_permissions (role_id, permission_id) values
   ('00000000-0000-0000-0000-000000000003', 'invoice.create'),
   ('00000000-0000-0000-0000-000000000003', 'invoice.update'),
   ('00000000-0000-0000-0000-000000000003', 'contract.view'),
-  ('00000000-0000-0000-0000-000000000003', 'reports.view')
+  ('00000000-0000-0000-0000-000000000003', 'reports.view'),
+  ('00000000-0000-0000-0000-000000000003', 'compare.data'),
+  ('00000000-0000-0000-0000-000000000003', 'followup.send')
 on conflict do nothing;
 
 -- viewer
@@ -78,7 +83,9 @@ on conflict do nothing;
 insert into public.role_permissions (role_id, permission_id) values
   ('00000000-0000-0000-0000-000000000005', 'invoice.view'),
   ('00000000-0000-0000-0000-000000000005', 'contract.view'),
-  ('00000000-0000-0000-0000-000000000005', 'reports.view')
+  ('00000000-0000-0000-0000-000000000005', 'reports.view'),
+  ('00000000-0000-0000-0000-000000000005', 'audit.view'),
+  ('00000000-0000-0000-0000-000000000005', 'compare.data')
 on conflict do nothing;
 
 -- finance: last decision on payment orders, then release to surveyor.
@@ -103,6 +110,10 @@ insert into public.app_settings (key, value) values
   ('duplicate_check', 'true'),
   ('future_date_allowed', 'false'),
   ('enable_audit', 'true'),
+  ('auto_approve_limit', '0'),
+  ('require_second_approval', 'false'),
+  ('po_auto_generate', 'true'),
+  ('notify_on_submit', 'true'),
   ('fy_accrual_overrides', '[]')
 on conflict (key) do nothing;
 

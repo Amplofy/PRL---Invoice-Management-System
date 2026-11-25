@@ -146,6 +146,7 @@ export function getSnapshot(): DomainSnapshot {
 export function useLiveDomain(domains: (keyof DomainSnapshot)[]): [() => Promise<void>, number] {
   const [version, bump] = useState(0)
   const versionRef = useRef(0)
+  const domainKey = domains.join(',')
 
   useEffect(() => {
     const unsubs = domains.map((d) =>
@@ -166,11 +167,11 @@ export function useLiveDomain(domains: (keyof DomainSnapshot)[]): [() => Promise
       unsubDomain()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [domains.join(',')])
+  }, [domainKey])
 
   const refresh = useCallback(async () => {
-    await Promise.all(domains.map((d) => ensureLoaded(d)))
-  }, [domains.join(',')])
+    await Promise.all(domainKey.split(',').map((d) => ensureLoaded(d as keyof DomainSnapshot)))
+  }, [domainKey])
 
   return [refresh, version]
 }

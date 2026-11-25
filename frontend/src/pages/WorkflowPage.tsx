@@ -11,7 +11,7 @@ import GlassCard from '../components/ui/GlassCard'
 import StatusBadge from '../components/ui/StatusBadge'
 import EmptyState from '../components/ui/EmptyState'
 import { useLiveDomain } from '../lib/store'
-import type { BadgeTone } from '../components/ui/StatusBadge'
+import type { BadgeTone } from '../lib/statusTone'
 import { contractNoOf, vendorNameOf } from '../lib/relations'
 import { Select } from '../components/ui/Field'
 

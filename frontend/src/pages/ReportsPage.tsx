@@ -296,7 +296,7 @@ export default function ReportsPage() {
   }
 
   const fyChoices = useMemo(() => nearbyFiscalYears(undefined, 2, 1), [])
-  const selectedFys = fyScope === 'all' ? fyChoices : [fyScope]
+  const selectedFys = useMemo(() => (fyScope === 'all' ? fyChoices : [fyScope]), [fyScope, fyChoices])
   const fySet = useMemo(() => new Set(selectedFys), [selectedFys])
   const fy = fyScope === 'all' ? ALL : fyScope
   const quarter = ALL
@@ -769,7 +769,7 @@ export default function ReportsPage() {
       .map(([name, v]) => ({ name, ...v, approvalRate: v.count > 0 ? (v.approved / v.count) * 100 : 0 }))
       .sort((a, b) => b.total - a.total)
       .slice(0, 6)
-  }, [scoped, metric])
+  }, [scoped])
 
   const aging = useMemo(() => {
     const buckets = [

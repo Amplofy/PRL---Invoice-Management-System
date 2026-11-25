@@ -21,7 +21,8 @@ import { catalogLocations, contractUtilization, contractStatusLabel, isSelectabl
 import { emitAppEvent } from '../lib/notify'
 import { useToast } from '../components/ui/Toast'
 import GlassCard from '../components/ui/GlassCard'
-import StatusBadge, { statusTone } from '../components/ui/StatusBadge'
+import StatusBadge from '../components/ui/StatusBadge'
+import { statusTone } from '../lib/statusTone'
 import Modal from '../components/ui/Modal'
 import Button from '../components/ui/Button'
 import Tabs from '../components/ui/Tabs'
@@ -82,6 +83,9 @@ interface WorkspaceInvoice {
   approved_by: string | null
   approved_date: string | null
   approved_amount?: number | null
+  row_version?: number
+  first_approved_by?: string | null
+  second_approved_by?: string | null
   contracts: ContractFull | ContractFull[] | null
 }
 
@@ -336,6 +340,7 @@ export default function InvoiceWorkspacePage() {
         service_to: form.service_to || null,
         amount: Number(form.amount) || 0,
         remarks: form.remarks || null,
+        row_version: invoice.row_version ?? 1,
         ...(masterOn ? { masterAccess: true } : {}),
         ...(vendorChanged ? { vendor_id: form.vendor_id } : {}),
       })
@@ -355,7 +360,12 @@ export default function InvoiceWorkspacePage() {
     if (!invoice) return
     if (!(await guardWrite(invoiceBudgetDate(invoice)))) return
     try {
-      const res = await apiPost<{ po?: { id: string } | null }>(`/api/invoices/${invoice.id}/approve`, {})
+      const res = await apiPost<{ po?: { id: string } | null; requiresSecondApproval?: boolean }>(`/api/invoices/${invoice.id}/approve`, {})
+      if (res.requiresSecondApproval) {
+        toast.info('First approval recorded', 'A different approver must give the second approval')
+        loadAll()
+        return
+      }
       toast.success('Invoice approved', res.po ? 'Payment order generated automatically' : undefined)
       emitAppEvent(
         'ok',

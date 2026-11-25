@@ -5,7 +5,8 @@ import { X, ArrowUpRight, FileSearch, Download, Search } from 'lucide-react'
 import { formatMoney, formatDate } from '../../lib/format'
 import { downloadTableWorkbook } from '../../lib/analysisWorkbook'
 import { invoicesListPath, type InvoiceListQuery } from '../../lib/invoiceListQuery'
-import StatusBadge, { statusTone } from './StatusBadge'
+import StatusBadge from './StatusBadge'
+import { statusTone } from '../../lib/statusTone'
 import SelectMenu from './SelectMenu'
 
 export interface DrillRow {

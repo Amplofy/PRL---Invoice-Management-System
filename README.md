@@ -71,7 +71,7 @@ Built by **Abdul Moiz**.
 │   │   ├── routes/       # import, compare, followups, settings, master, invoices, reports, payment-orders
 │   │   ├── services/     # csv/excel/pdf parsers, import, compare, email, settings, audit
 │   │   └── middleware/   # auth (JWT), error handler
-│   ├── test/            # 20 unit tests (node:test)
+│   ├── test/            # 156 tests (node:test)
 │   └── .env.example
 └── supabase/
     ├── schema.sql             # tables + RLS (fresh installs)
@@ -87,7 +87,7 @@ Built by **Abdul Moiz**.
 ## 1. Supabase setup
 
 1. Create a project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor** and run `supabase/schema.sql`, then `supabase/seed.sql`, then `supabase/rls-hardening.sql`.
+2. Open **SQL Editor** and run `supabase/schema.sql`, then `supabase/seed.sql`, then `supabase/rls-hardening.sql`, then `supabase/security_hardening.sql`.
 3. Enable **Email** provider under **Authentication → Providers** (sign-ups), or create users from the dashboard.
 4. Copy credentials from **Project Settings → API**:
    - `Project URL` → `SUPABASE_URL`
@@ -128,6 +128,7 @@ Then set a password from the Supabase dashboard (Authentication → Users).
    - `RESEND_API_KEY`, `EMAIL_FROM`
    - `CORS_ORIGIN` → your Netlify URL (e.g. `https://your-app.netlify.app`)
    - `PORT=10000`
+   - `ALLOW_AUTH_AUTO_PROVISION=false` in production; only enable it while migrating existing Supabase Auth profiles into the directory
 
 ### Resend
 
@@ -173,7 +174,7 @@ The Vite dev server proxies `/api` to `http://localhost:3001`, so `VITE_API_URL`
 
 On the Login page, click **Enter demo**. That writes `prl-eoms-demo=1` to `sessionStorage` and loads in-memory data from `frontend/src/lib/mockApi.ts` — no backend, no database, no emails sent.
 
-Demo finance user: `f.hussain@prl.com.pk`. Admin and superadmin can also clear pay orders (`isFinanceOfficial`).
+Demo finance user: `f.hussain@prl.com.pk`. Admin can also clear pay orders (`isFinanceOfficial`).
 
 Refresh the tab or click sign out to leave demo. `VITE_DEMO_MODE` is unused.
 
@@ -181,7 +182,7 @@ Refresh the tab or click sign out to leave demo. `VITE_DEMO_MODE` is unused.
 
 ```bash
 cd backend
-npm test                  # 20 unit tests
+npm test                  # unit tests
 npm run typecheck
 
 cd frontend
@@ -212,13 +213,22 @@ Invoice statuses (DB check constraint): `Pending` | `Approved` | `Rejected` | `D
 
 1. Operations approve an invoice (`Approved`).
 2. A pay order is generated (`po_versions.status = Generated`) and sits in Payment Orders awaiting finance.
-3. A finance official (`admin` / `superadmin` / `finance`) **Approve & Release**. The PO becomes `Cleared`, `released_amount` is stored (optional Released Via / Reference), the invoice becomes `Paid`. Running-FY remaining budget falls only when the invoice belongs to the running FY. Closed-FY unpaid invoices deduct **Sundry Accrual Balance** instead.
+3. A finance official (`admin` / `finance`, or a custom role with `po.approve`) **Approve & Release**. The PO becomes `Cleared`, `released_amount` is stored (optional Released Via / Reference), the invoice becomes `Paid`. Running-FY remaining budget falls only when the invoice belongs to the running FY. Closed-FY unpaid invoices deduct **Sundry Accrual Balance** instead.
 4. Finance may instead **Reject** the PO (`Rejected`). The invoice stays `Approved`.
 5. PO History records generate / clear / reject events. Reports show invoice approved, PO generated, and payment released side by side.
 
 Budget / accrual FY is the year in which **service ends** (`service_to`, else `invoice_date`).
 
 Master Access (Admin) is required to increase a yearly budget line (including a closed FY) or to override Sundry Accrual. First budget entry from 0 is not an increase.
+
+### Approval and access controls
+
+- `require_second_approval=true` plus `auto_approve_limit` makes invoices above the limit require two different signers. The first sign-off records `first_approved_by`; the second records `second_approved_by` and moves the invoice to `Approved`. The same user cannot supply both.
+- Invoice writes use `row_version` optimistic locking. A stale edit returns HTTP 409 and must be reloaded.
+- Permissions are enforced by the API, not only hidden in the UI. `audit.view` is separate from `reports.view`; `compare.data` and `followup.send` gate the document comparison and reminder modules.
+- The public schema is locked to the service role by `rls-hardening.sql` / `security_hardening.sql`. The browser only uses the Supabase anon key for Auth and talks to data through the Express API.
+- `security_hardening.sql` adds the dual-approval columns, `audit.view`, workflow settings, and a permission back-fill for existing databases.
+- `xlsx@0.18.5` has two unfixed advisories (prototype pollution and ReDoS). Spreadsheet uploads are capped at 20 MB and require `import.data` or `compare.data`; migrate to ExcelJS or the SheetJS CDN build before accepting untrusted spreadsheets.
 
 ### Existing databases
 
@@ -228,4 +238,6 @@ Run in the SQL Editor, in order, skipping scripts already applied:
 2. `supabase/contract_services.sql` — vendor emails + contract catalog services
 3. `supabase/sundry_accruals.sql` — `released_via` / `release_reference` + `fy_accrual_overrides`
 
-Fresh installs use `schema.sql` + `seed.sql` + `rls-hardening.sql` only.
+4. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass
+
+Fresh installs use `schema.sql` + `seed.sql` + `rls-hardening.sql` + `security_hardening.sql`.

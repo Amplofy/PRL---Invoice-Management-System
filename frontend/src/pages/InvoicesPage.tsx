@@ -7,7 +7,8 @@ import { catalogLocations, contractUtilization, contractStatusLabel, isSelectabl
 import { useToast } from '../components/ui/Toast'
 import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
-import StatusBadge, { statusTone } from '../components/ui/StatusBadge'
+import StatusBadge from '../components/ui/StatusBadge'
+import { statusTone } from '../lib/statusTone'
 import Modal from '../components/ui/Modal'
 import Button from '../components/ui/Button'
 import { Field } from '../components/ui/Field'
@@ -73,6 +74,7 @@ interface Invoice {
   service_to: string | null
   amount: number
   approved_amount?: number | null
+  row_version?: number
   status: string
   remarks: string | null
   approved_by: string | null
@@ -243,7 +245,12 @@ export default function InvoicesPage() {
   const approve = async (inv: Invoice) => {
     if (!(await guardWrite(invoiceBudgetDate(inv)))) return
     try {
-      const res = await apiPost<{ invoice: Invoice; po?: { id: string } | null }>(`/api/invoices/${inv.id}/approve`, {})
+      const res = await apiPost<{ invoice: Invoice; po?: { id: string } | null; requiresSecondApproval?: boolean }>(`/api/invoices/${inv.id}/approve`, {})
+      if (res.requiresSecondApproval) {
+        toast.info('First approval recorded', 'A different approver must give the second approval')
+        reload()
+        return
+      }
       if (res.po) {
         setPoReady((m) => ({ ...m, [inv.id]: true }))
         toast.success('Invoice approved', 'Payment order generated automatically')
@@ -301,16 +308,16 @@ export default function InvoicesPage() {
     }
   }
 
-  const vendorOf = (inv: Invoice) => {
+  const vendorOf = useCallback((inv: Invoice) => {
     const named = vendorNameOf(inv)
     if (named !== '—') return named
     return vendorNameOf(contracts.find((c) => c.id === inv.contract_id) ?? null)
-  }
-  const contractNoOf = (inv: Invoice) => {
+  }, [contracts])
+  const contractNoOf = useCallback((inv: Invoice) => {
     const named = relContractNo(inv)
     if (named !== '—') return named
     return contracts.find((c) => c.id === inv.contract_id)?.contract_no ?? '—'
-  }
+  }, [contracts])
 
   const filterColumns = useMemo<FilterColumnDef[]>(
     () => [
@@ -408,7 +415,7 @@ export default function InvoicesPage() {
                       ? String(invoiceBudgetFy(row) ?? '')
                     : (row as unknown as Record<string, unknown>)[key] as string | null,
       ),
-    [filtered, sortBy, sortDir],
+    [filtered, sortBy, sortDir, vendorOf, contractNoOf],
   )
 
   const totalShown = useMemo(() => filtered.reduce((s, i) => s + Number(i.amount ?? 0), 0), [filtered])
@@ -465,13 +472,17 @@ export default function InvoicesPage() {
     if (!(await guardWrite(...rows.map((i) => invoiceBudgetDate(i))))) return
     setBulkBusy(true)
     try {
-      const d = await apiPost<{ approved: number; poCreated: number; failed: string[] }>(
+      const d = await apiPost<{ approved: number; poCreated: number; awaitingSecond?: number; failed: string[]; skipped: string[] }>(
         '/api/invoices/bulk-approve',
         { ids },
       )
       toast.success(
         `${d.approved} invoices approved`,
-        d.poCreated > 0 ? `${d.poCreated} payment order(s) generated automatically` : undefined,
+        d.awaitingSecond
+          ? `${d.awaitingSecond} invoice(s) now need a second approver`
+          : d.poCreated > 0
+            ? `${d.poCreated} payment order(s) generated automatically`
+            : undefined,
       )
       emitAppEvent('ok', 'Bulk approval', `${d.approved} invoices approved in one go`, '/payment-orders')
       clearSelection()
@@ -1297,6 +1308,7 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
         service_to: form.service_to || null,
         amount: Number(form.amount) || 0,
         remarks: form.remarks || null,
+        ...(invoice ? { row_version: invoice.row_version ?? 1 } : {}),
         ...(masterOn ? { masterAccess: true } : {}),
         ...(masterOn && form.vendor_id && form.vendor_id !== (selectedContract?.vendor_id ?? '')
           ? { vendor_id: form.vendor_id }

@@ -9,6 +9,7 @@ export type Env = {
   EMAIL_FROM: string
   CORS_ORIGIN: string
   PORT: number
+  ALLOW_AUTH_AUTO_PROVISION: boolean
 }
 
 function required(name: string): string {
@@ -18,6 +19,9 @@ function required(name: string): string {
   return v
 }
 
+const port = Number(process.env.PORT || 3001)
+const autoProvision = String(process.env.ALLOW_AUTH_AUTO_PROVISION ?? '').toLowerCase()
+
 export const env: Env = {
   SUPABASE_URL: required('SUPABASE_URL'),
   SUPABASE_SERVICE_ROLE_KEY: required('SUPABASE_SERVICE_ROLE_KEY'),
@@ -26,5 +30,6 @@ export const env: Env = {
   RESEND_API_KEY: process.env.RESEND_API_KEY || '',
   EMAIL_FROM: process.env.EMAIL_FROM || 'PRL Finance <noreply@prl-eoms.com>',
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
-  PORT: Number(process.env.PORT || 3001),
+  PORT: Number.isFinite(port) && port > 0 && port < 65536 ? port : 3001,
+  ALLOW_AUTH_AUTO_PROVISION: ['1', 'true', 'yes', 'on'].includes(autoProvision),
 }

@@ -6,7 +6,9 @@ let _anon: SupabaseClient | null = null
 
 export function getSupabase(): SupabaseClient {
   if (!_client) {
-    _client = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY)
+    _client = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
   }
   return _client
 }

@@ -1447,7 +1447,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       const override = accrualOverrides.find((row) => row.fy === year)?.amount ?? null
       const snap = accrualForFy(year, invoices, shaped, override)
       const unpaidInvoices = invoices
-        .filter((i) => invoiceBudgetFy(i) === year && i.status !== 'Paid')
+        .filter((i) => invoiceBudgetFy(i) === year && (i.status === 'Pending' || i.status === 'Approved'))
         .map((i) => ({
           id: i.id,
           invoice_no: i.invoice_no,
@@ -1483,7 +1483,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     if (override != null) accrualOverrides.push({ fy, amount: override })
     const snap = accrualForFy(fy, invoices, pos.map(shapePaymentOrder), override)
     const unpaidInvoices = invoices
-      .filter((i) => invoiceBudgetFy(i) === fy && i.status !== 'Paid')
+      .filter((i) => invoiceBudgetFy(i) === fy && (i.status === 'Pending' || i.status === 'Approved'))
       .map((i) => ({
         id: i.id,
         invoice_no: i.invoice_no,

@@ -23,6 +23,7 @@ If the database already has old/partial tables, clean it first:
    1. `supabase/schema.sql` (tables, including `import_batches`)
    2. `supabase/seed.sql` (roles, permissions, settings)
    3. `supabase/rls-hardening.sql` (locks anon access on every table; API is the only data path)
+   4. `supabase/security_hardening.sql` (dual-approval columns, audit permission, workflow settings, final RLS/revoke pass)
 3. Create auth users: Authentication → Users → Add user.
    Create one user per real account, then link each to an EOMS role by
    inserting into `public.users` (role, auth_id) via SQL editor.
@@ -42,9 +43,10 @@ If the project already has tables from an earlier release, skip `schema.sql` / `
 4. `supabase/service_locations.sql` — `service_matrix.locations` + `invoices.location`, with default locations for the seeded services
 5. `supabase/import_batches.sql` — `import_batches` table for the admin import-approval workflow (skip if it already exists)
 6. `supabase/rls-hardening.sql` — enables RLS on every table, including the new ones (safe to re-run)
-7. `supabase/fix_zero_amounts.sql` — one-off data repair: clears `approved_amount = 0`, restores zero PO amounts from their invoice, and realigns `po_history` (safe to re-run, deletes nothing)
+7. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass (safe to re-run)
+8. `supabase/fix_zero_amounts.sql` — one-off data repair: clears `approved_amount = 0`, restores zero PO amounts from their invoice, and realigns `po_history` (safe to re-run, deletes nothing)
 
-Before running, take a backup (Supabase Dashboard → Database → Backups, or `pg_dump`). Only `reset.sql` is destructive; the seven scripts above are safe.
+Before running, take a backup (Supabase Dashboard → Database → Backups, or `pg_dump`). Only `reset.sql` is destructive; the eight scripts above are safe.
 
 Verify afterwards (each query should return the listed objects):
 
@@ -59,7 +61,7 @@ union all select 'po_history',        to_regclass('public.po_history') is not nu
 select table_name, column_name
 from information_schema.columns
 where table_schema = 'public' and (
-  (table_name = 'invoices' and column_name in ('location','service_from','service_to')) or
+  (table_name = 'invoices' and column_name in ('location','service_from','service_to','first_approved_by','second_approved_by')) or
   (table_name = 'service_matrix' and column_name = 'locations') or
   (table_name = 'po_versions' and column_name in ('status','amount','released_via','release_reference'))
 )

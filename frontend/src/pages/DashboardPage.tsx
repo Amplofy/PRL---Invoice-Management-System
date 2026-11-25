@@ -29,7 +29,8 @@ import { contractNoOf, vendorNameOf } from '../lib/relations'
 import { costElementBreakup, filterAccrualYears, fyKpis, monthlyTrendByBudgetDate, paymentSplit, statusBreakdown, yearlyBudgetFigures, type AccrualSortKey } from '../lib/fyAnalysis'
 import KpiCard from '../components/ui/KpiCard'
 import GlassCard from '../components/ui/GlassCard'
-import StatusBadge, { statusTone } from '../components/ui/StatusBadge'
+import StatusBadge from '../components/ui/StatusBadge'
+import { statusTone } from '../lib/statusTone'
 import EmptyState from '../components/ui/EmptyState'
 import Reveal from '../components/ui/Reveal'
 import ChartDrillDown, { type DrillRow } from '../components/ui/ChartDrillDown'
@@ -163,8 +164,8 @@ export default function DashboardPage() {
       setData(d)
       const [inv, bud, po, acc] = await Promise.all([
         apiGet<{ invoices: Array<Record<string, unknown>> }>(invoiceListPath({ limit: 5000 })),
-        apiGet<{ budgets: Array<{ fy: string; amount: number }> }>('/api/budgets'),
-        apiGet<{ paymentOrders: Array<{ amount?: number | null; released_amount?: number | null; invoices?: { invoice_date?: string | null; service_from?: string | null; service_to?: string | null } | null }> }>('/api/payment-orders'),
+        apiGet<{ budgets: Array<{ fy: string; amount: number }> }>('/api/budgets').catch(() => ({ budgets: [] })),
+        apiGet<{ paymentOrders: Array<{ amount?: number | null; released_amount?: number | null; invoices?: { invoice_date?: string | null; service_from?: string | null; service_to?: string | null } | null }> }>('/api/payment-orders').catch(() => ({ paymentOrders: [] })),
 
         apiGet<{ years?: Array<{ fy: string; unpaid: number; consumed: number; computed: number; override: number | null; secured: number; balance: number; invoices?: Array<{ id: string; invoice_no: string | null; amount: number; status: string | null }> }> }>('/api/accruals').catch(() => ({ years: [] })),
       ])

@@ -13,7 +13,8 @@ import { useToast } from '../components/ui/Toast'
 import { emitCrossModule, useLiveDomain } from '../lib/store'
 import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
-import Tabs, { useTab } from '../components/ui/Tabs'
+import Tabs from '../components/ui/Tabs'
+import { useTab } from '../lib/useTab'
 import Button from '../components/ui/Button'
 import Modal from '../components/ui/Modal'
 import { Field, Select } from '../components/ui/Field'
@@ -90,6 +91,9 @@ interface AccrualView {
 
 const COMPANY_KEYS = ['cost_center', 'maximum_invoice_amount', 'expiring_threshold_days'] as const
 const RULE_KEYS = ['duplicate_check', 'future_date_allowed', 'enable_audit'] as const
+const TOGGLE_KEYS = [...RULE_KEYS, 'require_second_approval', 'po_auto_generate', 'notify_on_submit'] as const
+const WORKFLOW_KEYS = ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit'] as const
+const ALERT_KEYS = ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email'] as const
 const MAIL_KEYS = ['followup_template', 'discrepancy_template'] as const
 const PO_KEYS = ['po_template'] as const
 
@@ -964,7 +968,7 @@ function CostPanel({ costs, onReload }: { costs: CostElement[]; onReload: () => 
 function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSettings: Dispatch<SetStateAction<Setting[]>> }) {
   const toast = useToast()
   const [saving, setSaving] = useState(false)
-  const keys = ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit']
+  const keys = useMemo(() => ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit'], [])
   const meta: Record<string, { label: string; hint: string; numeric?: boolean; toggle?: boolean }> = {
     auto_approve_limit: { label: 'Auto-approve below (Rs)', hint: 'Invoices under this amount skip manual approval', numeric: true },
     require_second_approval: { label: 'Require second approval above limit', hint: 'High-value invoices need two sign-offs', toggle: true },
@@ -972,17 +976,20 @@ function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSett
     po_auto_generate: { label: 'Auto-generate payment order on approval', hint: 'Create a PO the moment an invoice is approved', toggle: true },
     notify_on_submit: { label: 'Notify approvers on submit', hint: 'Push a notification when an invoice enters the queue', toggle: true },
   }
-  const defaults: Record<string, string> = {
-    auto_approve_limit: '50000',
-    require_second_approval: 'true',
-    approval_sla_hours: '48',
-    po_auto_generate: 'true',
-    notify_on_submit: 'true',
-  }
+  const defaults = useMemo<Record<string, string>>(
+    () => ({
+      auto_approve_limit: '0',
+      require_second_approval: 'false',
+      approval_sla_hours: '48',
+      po_auto_generate: 'true',
+      notify_on_submit: 'true',
+    }),
+    [],
+  )
   const merged = useMemo(() => {
     const map = new Map(settings.map((s) => [s.key, s.value]))
     return keys.map((k) => ({ key: k, value: map.get(k) ?? defaults[k] }))
-  }, [settings])
+  }, [settings, keys, defaults])
 
   const setSetting = (key: string, value: string) =>
     setSettings((prev) => prev.map((s) => (s.key === key ? { ...s, value } : s)))
@@ -1046,7 +1053,7 @@ function AlertsPanel({
 }) {
   const toast = useToast()
   const [saving, setSaving] = useState(false)
-  const keys = ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email']
+  const keys = useMemo(() => ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email'], [])
   const meta: Record<string, { label: string; hint: string; numeric?: boolean; toggle?: boolean }> = {
     alert_budget_breach: { label: 'Budget breach alerts', hint: 'Warn when a cost element passes its budget', toggle: true },
     alert_pending_aging: { label: 'Pending invoice aging alerts', hint: 'Flag invoices stuck in the queue', toggle: true },
@@ -1054,17 +1061,20 @@ function AlertsPanel({
     alert_threshold_pct: { label: 'Alert threshold (%)', hint: 'Utilization level that triggers a warning', numeric: true },
     digest_email: { label: 'Weekly digest email', hint: 'Send a finance summary every Monday', toggle: true },
   }
-  const defaults: Record<string, string> = {
-    alert_budget_breach: 'true',
-    alert_pending_aging: 'true',
-    alert_contract_expiry: 'true',
-    alert_threshold_pct: '90',
-    digest_email: 'true',
-  }
+  const defaults = useMemo<Record<string, string>>(
+    () => ({
+      alert_budget_breach: 'true',
+      alert_pending_aging: 'true',
+      alert_contract_expiry: 'true',
+      alert_threshold_pct: '90',
+      digest_email: 'true',
+    }),
+    [],
+  )
   const merged = useMemo(() => {
     const map = new Map(settings.map((s) => [s.key, s.value]))
     return keys.map((k) => ({ key: k, value: map.get(k) ?? defaults[k] }))
-  }, [settings])
+  }, [settings, keys, defaults])
 
   const setSetting = (key: string, value: string) =>
     setSettings((prev) => prev.map((s) => (s.key === key ? { ...s, value } : s)))
@@ -1158,7 +1168,7 @@ function SettingsPanel({
   const toast = useToast()
   const visible = mail ? settings.filter((s) => keys.includes(s.key)) : [
     ...settings.filter((s) => keys.includes(s.key)),
-    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
+    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && !WORKFLOW_KEYS.includes(s.key as typeof WORKFLOW_KEYS[number]) && !ALERT_KEYS.includes(s.key as typeof ALERT_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
   ]
 
   const setSetting = (key: string, value: string) =>
@@ -1182,7 +1192,7 @@ function SettingsPanel({
       <div className="space-y-5">
         {visible.map((s) => {
           const meta = SETTING_META[s.key] ?? { label: s.key }
-          if (RULE_KEYS.includes(s.key as typeof RULE_KEYS[number])) {
+          if (TOGGLE_KEYS.includes(s.key as typeof TOGGLE_KEYS[number])) {
             return (
               <div key={s.key} className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] px-4 py-3">
                 <div>
@@ -1193,7 +1203,11 @@ function SettingsPanel({
               </div>
             )
           }
-          const numeric = s.key === 'maximum_invoice_amount' || s.key === 'expiring_threshold_days'
+          const numeric =
+            s.key === 'maximum_invoice_amount' ||
+            s.key === 'expiring_threshold_days' ||
+            s.key === 'auto_approve_limit' ||
+            s.key === 'approval_sla_hours'
           return (
             <Field key={s.key} label={meta.label} hint={meta.hint}>
               {mail || meta.rows ? (

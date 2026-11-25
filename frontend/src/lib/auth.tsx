@@ -120,7 +120,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function isAdmin(role: string | null | undefined): boolean {
-  return role === 'admin' || role === 'superadmin'
+  return role === 'admin'
 }
 
 export function isFinanceOfficial(role: string | null | undefined): boolean {

@@ -10,6 +10,11 @@ export function parseReleasedVia(raw: unknown): ReleasedVia | null {
   return (RELEASED_VIA as readonly string[]).includes(s) ? (s as ReleasedVia) : null
 }
 
+export function isAccrualOpenStatus(status: unknown): boolean {
+  const value = String(status ?? '')
+  return value === 'Pending' || value === 'Approved'
+}
+
 export function invoiceAccrualAmount(inv: { amount?: unknown; approved_amount?: unknown }): number {
   // Same zero-means-unset rule as POs: a blank approved_amount keeps the
   // invoice amount in play for accrual.
@@ -55,7 +60,7 @@ export function accrualForFy(
 ): AccrualSnapshot {
   const ofFy = invoices.filter((i) => invoiceBudgetFy(i) === fy)
   const unpaid = ofFy
-    .filter((i) => String(i.status ?? '') !== 'Paid')
+    .filter((i) => isAccrualOpenStatus(i.status))
     .reduce((s, i) => s + invoiceAccrualAmount(i), 0)
   const consumed = paymentOrders.reduce((s, p) => {
     if (invoiceBudgetFy(p.invoices ?? {}) !== fy) return s

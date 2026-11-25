@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { KeyRound, ShieldCheck } from 'lucide-react'
-import { supabase, isDemoMode } from './supabase'
+import { isDemoMode } from './supabase'
 import { isAdmin, useAuth } from './auth'
+import { apiPost, MASTER_TOKEN_KEY } from './api'
 import Modal from '../components/ui/Modal'
 import Button from '../components/ui/Button'
 import { Field } from '../components/ui/Field'
 
-const SESSION_KEY = 'prl-eoms-master'
+const DEMO_TOKEN = 'demo'
 const DEMO_PASSWORD = 'admin'
 
 interface MasterAccessContextValue {
@@ -18,18 +19,35 @@ interface MasterAccessContextValue {
 
 const MasterAccessContext = createContext<MasterAccessContextValue | null>(null)
 
-function sessionUnlocked(): boolean {
+function tokenExpired(token: string): boolean {
+  if (token === DEMO_TOKEN) return false
   try {
-    return sessionStorage.getItem(SESSION_KEY) === '1'
+    const encoded = (token.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/')
+    const payload = JSON.parse(atob(encoded)) as { exp?: number }
+    return !payload.exp || payload.exp * 1000 <= Date.now()
   } catch {
-    return false
+    return true
   }
 }
 
-function writeSession(on: boolean): void {
+function sessionToken(): string | null {
   try {
-    if (on) sessionStorage.setItem(SESSION_KEY, '1')
-    else sessionStorage.removeItem(SESSION_KEY)
+    const token = sessionStorage.getItem(MASTER_TOKEN_KEY)
+    if (!token) return null
+    if (tokenExpired(token)) {
+      sessionStorage.removeItem(MASTER_TOKEN_KEY)
+      return null
+    }
+    return token
+  } catch {
+    return null
+  }
+}
+
+function writeSession(token: string | null): void {
+  try {
+    if (token) sessionStorage.setItem(MASTER_TOKEN_KEY, token)
+    else sessionStorage.removeItem(MASTER_TOKEN_KEY)
   } catch {
     /* ignore */
   }
@@ -38,7 +56,7 @@ function writeSession(on: boolean): void {
 export function MasterAccessProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
   const canUnlock = isAdmin(user?.role)
-  const [unlocked, setUnlocked] = useState(() => sessionUnlocked())
+  const [unlocked, setUnlocked] = useState(() => Boolean(sessionToken()))
   const [promptOpen, setPromptOpen] = useState(false)
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -48,13 +66,24 @@ export function MasterAccessProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!canUnlock && unlocked) {
       setUnlocked(false)
-      writeSession(false)
+      writeSession(null)
     }
   }, [canUnlock, unlocked])
 
+  useEffect(() => {
+    if (!unlocked) return
+    const id = window.setInterval(() => {
+      if (!sessionToken()) {
+        setUnlocked(false)
+        writeSession(null)
+      }
+    }, 30_000)
+    return () => window.clearInterval(id)
+  }, [unlocked])
+
   const lock = useCallback(() => {
     setUnlocked(false)
-    writeSession(false)
+    writeSession(null)
     setPromptOpen(false)
     setPassword('')
     setError('')
@@ -79,29 +108,26 @@ export function MasterAccessProvider({ children }: { children: ReactNode }) {
     setBusy(true)
     setError('')
     try {
+      let token = DEMO_TOKEN
       if (demo) {
         if (password !== DEMO_PASSWORD) {
           setError('Password incorrect')
           return
         }
       } else {
-        if (!supabase || !user?.email) {
+        if (!user?.email) {
           setError('Sign-in is not available')
           return
         }
-        const { error: authError } = await supabase.auth.signInWithPassword({
-          email: user.email,
-          password,
-        })
-        if (authError) {
-          setError('Password incorrect')
-          return
-        }
+        const grant = await apiPost<{ token: string }>('/api/master-access/unlock', { password })
+        token = grant.token
       }
+      writeSession(token)
       setUnlocked(true)
-      writeSession(true)
       setPromptOpen(false)
       setPassword('')
+    } catch (err) {
+      setError((err as Error).message || 'Password incorrect')
     } finally {
       setBusy(false)
     }

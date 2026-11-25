@@ -106,10 +106,16 @@ export default function ApprovalsPage() {
   const approve = async (inv: ApprovalInvoice) => {
     if (!(await guardWrite(invoiceBudgetDate(inv)))) return
     try {
-      const res = await apiPost<{ invoice: ApprovalInvoice; po?: { id: string } | null }>(
+      const res = await apiPost<{ invoice: ApprovalInvoice; po?: { id: string } | null; requiresSecondApproval?: boolean }>(
         `/api/invoices/${inv.id}/approve`,
         {},
       )
+      if (res.requiresSecondApproval) {
+        toast.info('First approval recorded', 'A different approver must give the second approval')
+        load()
+        emitCrossModule('invoice', 'update', inv.id)
+        return
+      }
       toast.success(
         `Invoice ${inv.invoice_no ?? ''} approved`,
         res.po ? 'Payment order generated automatically' : undefined,

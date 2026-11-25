@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
-import { authRequired } from '../middleware/auth.js'
+import { authRequired, requirePermission } from '../middleware/auth.js'
 import { audit } from '../services/auditService.js'
 import { LOCKED_FY_MESSAGE, writeBlockedForPayment } from '../services/fyLock.js'
 import { parseReleasedVia } from '../services/accrual.js'
@@ -8,7 +8,6 @@ import {
   bulkSummary,
   invoiceApprovedAmount,
   isAwaitingFinance,
-  isFinanceRole,
   money,
   normalizePoStatus,
   PO_STATUS,
@@ -94,7 +93,7 @@ async function loadHistoryMap(
   return map
 }
 
-paymentOrdersRouter.get('/payment-orders', authRequired, async (_req, res, next) => {
+paymentOrdersRouter.get('/payment-orders', authRequired, requirePermission('po.approve', 'po.generate', 'reports.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -102,8 +101,7 @@ paymentOrdersRouter.get('/payment-orders', authRequired, async (_req, res, next)
       .select(PO_SELECT)
       .order('generated_at', { ascending: false })
     if (error) {
-      res.status(500).json({ error: `Failed to load payment orders: ${error.message}` })
-      return
+      throw new Error(`Failed to load payment orders: ${error.message}`)
     }
     const rows = (data ?? []) as Record<string, unknown>[]
     const history = await loadHistoryMap(supabase, rows.map((r) => String(r.id)))
@@ -113,7 +111,7 @@ paymentOrdersRouter.get('/payment-orders', authRequired, async (_req, res, next)
   }
 })
 
-paymentOrdersRouter.get('/payment-orders/:id/history', authRequired, async (req, res, next) => {
+paymentOrdersRouter.get('/payment-orders/:id/history', authRequired, requirePermission('po.approve', 'po.generate', 'reports.view'), async (req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -122,8 +120,7 @@ paymentOrdersRouter.get('/payment-orders/:id/history', authRequired, async (req,
       .eq('po_id', req.params.id)
       .order('created_at', { ascending: true })
     if (error) {
-      res.status(500).json({ error: `Failed to load PO history: ${error.message}` })
-      return
+      throw new Error(`Failed to load PO history: ${error.message}`)
     }
     res.json({ history: data ?? [] })
   } catch (err) {
@@ -131,13 +128,8 @@ paymentOrdersRouter.get('/payment-orders/:id/history', authRequired, async (req,
   }
 })
 
-paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, async (req, res, next) => {
+paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, requirePermission('po.approve'), async (req, res, next) => {
   try {
-    const user = (req as { user?: AuthUser }).user
-    if (!isFinanceRole(user?.role)) {
-      res.status(403).json({ error: 'Only a finance official can approve a payment order' })
-      return
-    }
     const supabase = getSupabase()
     const { data: existing, error: loadError } = await supabase
       .from('po_versions')
@@ -167,8 +159,16 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, async (req
     const generated = poGeneratedAmount({ amount: existing.amount }, invoice)
     const requested = req.body?.releasedAmount
     const releasedAmount = requested == null || requested === '' ? generated : money(requested)
-    if (releasedAmount < 0) {
-      res.status(400).json({ error: 'Released amount cannot be negative' })
+    if (generated <= 0) {
+      res.status(400).json({ error: 'Payment order has no amount to release' })
+      return
+    }
+    if (releasedAmount <= 0) {
+      res.status(400).json({ error: 'Released amount must be greater than zero' })
+      return
+    }
+    if (releasedAmount > generated) {
+      res.status(400).json({ error: `Released amount cannot exceed the payment order amount of ${generated}` })
       return
     }
     const remarks = String(req.body?.remarks ?? '').trim() || null
@@ -185,6 +185,7 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, async (req
       .from('po_versions')
       .update(releasePatch({ email, now, releasedAmount, releasedVia, releaseReference, remarks }))
       .eq('id', req.params.id)
+      .eq('status', existing.status)
       .select(PO_SELECT)
       .single()
     if (updateError || !updated) {
@@ -215,12 +216,18 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, async (req
     )
     const invoiceId = String(updated.invoice_id ?? invoice?.id ?? '')
     if (invoiceId) {
-      const { error: invErr } = await supabase
+      const { data: paidRows, error: invErr } = await supabase
         .from('invoices')
-        .update({ status: 'Paid', updated_at: now, updated_by: email ?? null })
+        .update({
+          status: 'Paid',
+          updated_at: now,
+          updated_by: email ?? null,
+        })
         .eq('id', invoiceId)
+        .eq('status', 'Approved')
+        .select('id')
       if (invErr) console.error('[invoices:markPaid]', invErr.message)
-      else {
+      else if (paidRows?.length) {
         await audit(
           'MarkPaid',
           'Invoice',
@@ -236,13 +243,8 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, async (req
   }
 })
 
-paymentOrdersRouter.post('/payment-orders/:id/reject', authRequired, async (req, res, next) => {
+paymentOrdersRouter.post('/payment-orders/:id/reject', authRequired, requirePermission('po.approve'), async (req, res, next) => {
   try {
-    const user = (req as { user?: AuthUser }).user
-    if (!isFinanceRole(user?.role)) {
-      res.status(403).json({ error: 'Only a finance official can reject a payment order' })
-      return
-    }
     const reason = String(req.body?.reason ?? '').trim()
     if (!reason) {
       res.status(400).json({ error: 'Rejection reason is required' })
@@ -278,6 +280,7 @@ paymentOrdersRouter.post('/payment-orders/:id/reject', authRequired, async (req,
       .from('po_versions')
       .update(rejectPatch({ email, now, reason }))
       .eq('id', req.params.id)
+      .eq('status', existing.status)
       .select(PO_SELECT)
       .single()
     if (updateError || !updated) {
@@ -347,13 +350,8 @@ function firstLockedFy(
   return null
 }
 
-paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, async (req, res, next) => {
+paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, requirePermission('po.approve'), async (req, res, next) => {
   try {
-    const user = (req as { user?: AuthUser }).user
-    if (!isFinanceRole(user?.role)) {
-      res.status(403).json({ error: 'Only a finance official can approve a payment order' })
-      return
-    }
     const ids = Array.isArray(req.body?.ids)
       ? Array.from(new Set((req.body.ids as unknown[]).map((raw) => String(raw)).filter((id) => id.trim() !== '')))
       : []
@@ -387,6 +385,7 @@ paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, async (re
         .from('po_versions')
         .update(releasePatch({ email, now, releasedAmount, releasedVia, releaseReference, remarks }))
         .eq('id', id)
+        .eq('status', String(row.status))
         .select('id, serial_no, invoice_id')
         .single()
       if (updateError || !updated) {
@@ -413,12 +412,20 @@ paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, async (re
       })
       await audit('FinanceClearPO', 'PaymentOrder', id, `PO ${label} cleared by finance; Rs ${releasedAmount} released to surveyor`)
       if (invoiceId) {
-        const { error: invErr } = await supabase
+        const { data: paidRows, error: invErr } = await supabase
           .from('invoices')
-          .update({ status: 'Paid', updated_at: now, updated_by: email ?? null })
+          .update({
+            status: 'Paid',
+            updated_at: now,
+            updated_by: email ?? null,
+          })
           .eq('id', invoiceId)
+          .eq('status', 'Approved')
+          .select('id')
         if (invErr) console.error('[invoices:markPaid]', invErr.message)
-        else await audit('MarkPaid', 'Invoice', invoiceId, `Invoice marked Paid after PO ${label} released`)
+        else if (paidRows?.length) {
+          await audit('MarkPaid', 'Invoice', invoiceId, `Invoice marked Paid after PO ${label} released`)
+        }
       }
       outcomes.push({ serial, outcome: 'succeeded' })
     }
@@ -435,13 +442,8 @@ paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, async (re
   }
 })
 
-paymentOrdersRouter.post('/payment-orders/bulk-reject', authRequired, async (req, res, next) => {
+paymentOrdersRouter.post('/payment-orders/bulk-reject', authRequired, requirePermission('po.approve'), async (req, res, next) => {
   try {
-    const user = (req as { user?: AuthUser }).user
-    if (!isFinanceRole(user?.role)) {
-      res.status(403).json({ error: 'Only a finance official can reject a payment order' })
-      return
-    }
     const ids = Array.isArray(req.body?.ids)
       ? Array.from(new Set((req.body.ids as unknown[]).map((raw) => String(raw)).filter((id) => id.trim() !== '')))
       : []
@@ -472,6 +474,7 @@ paymentOrdersRouter.post('/payment-orders/bulk-reject', authRequired, async (req
         .from('po_versions')
         .update(rejectPatch({ email, now, reason }))
         .eq('id', id)
+        .eq('status', String(row.status))
         .select('id, serial_no, invoice_id')
         .single()
       if (updateError || !updated) {

@@ -7,7 +7,7 @@ export const PO_STATUS = {
 export type PoStatus = (typeof PO_STATUS)[keyof typeof PO_STATUS]
 
 export function isFinanceRole(role: string | null | undefined): boolean {
-  return role === 'admin' || role === 'superadmin' || role === 'finance'
+  return role === 'admin' || role === 'finance'
 }
 
 export function money(v: unknown): number {
@@ -54,6 +54,7 @@ export type NestedInvoice = {
   amount?: unknown
   approved_amount?: unknown
   status?: string | null
+  row_version?: number | null
   cost_element?: string | null
   contracts?: unknown
 }

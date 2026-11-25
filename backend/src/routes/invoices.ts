@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import { Router, type Request } from 'express'
 import { getSupabase } from '../config/supabase.js'
 import { authRequired, requirePermission } from '../middleware/auth.js'
 import { audit } from '../services/auditService.js'
@@ -6,7 +6,20 @@ import { LOCKED_FY_MESSAGE, fiscalBoundsIso, invoiceBudgetDate, invoiceBudgetFy,
 import type { AuthUser } from '../types/index.js'
 import { invoiceApprovedAmount, PO_STATUS } from '../services/poFinance.js'
 import { normalizeContractEmbed } from '../services/embed.js'
-import { getSetting } from '../services/settingsService.js'
+import { getBooleanSetting, getNumberSetting, getSetting } from '../services/settingsService.js'
+import { hasMasterAccess } from '../services/masterAccess.js'
+import { HttpError } from '../middleware/error.js'
+import { todayCivilYmd } from '../services/calendarDate.js'
+import {
+  assertCanApprove,
+  assertCanReject,
+  assertDeletable,
+  assertEditable,
+  canApprove,
+  canReject,
+  needsSecondApproval,
+  normalizeInvoiceFields,
+} from '../services/invoiceRules.js'
 
 export const invoicesRouter = Router()
 
@@ -15,7 +28,7 @@ function actorKey(req: { user?: AuthUser }): string {
 }
 
 function isAdminRole(role: string | undefined): boolean {
-  return role === 'admin' || role === 'superadmin'
+  return role === 'admin'
 }
 
 function truthySetting(value: string | null | undefined): boolean {
@@ -40,6 +53,47 @@ async function shouldNotifyOnSubmit(): Promise<boolean> {
   return truthySetting(raw)
 }
 
+async function enforceInvoiceSettings(
+  fields: Record<string, unknown>,
+  excludeId?: string,
+): Promise<void> {
+  const invoiceNo = typeof fields.invoice_no === 'string' ? fields.invoice_no.trim() : ''
+  if (invoiceNo && (await getBooleanSetting('duplicate_check', true))) {
+    const supabase = getSupabase()
+    let query = supabase.from('invoices').select('id').eq('invoice_no', invoiceNo).limit(1)
+    if (excludeId) query = query.neq('id', excludeId)
+    const { data } = await query
+    if ((data ?? []).length > 0) throw new HttpError(400, `Invoice number ${invoiceNo} already exists`)
+  }
+
+  const amount = Number(fields.amount)
+  const max = await getNumberSetting('maximum_invoice_amount', 0)
+  if (Number.isFinite(amount) && max > 0 && amount > max) {
+    throw new HttpError(400, `Invoice amount exceeds the configured maximum of Rs ${max}`)
+  }
+
+  const invoiceDate = typeof fields.invoice_date === 'string' ? fields.invoice_date : ''
+  if (invoiceDate && !(await getBooleanSetting('future_date_allowed', false)) && invoiceDate > todayCivilYmd()) {
+    throw new HttpError(400, 'Future invoice dates are not allowed')
+  }
+}
+
+function parseApprovedAmount(raw: unknown, invoiceAmount: number): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) throw new HttpError(400, 'Approved amount must be greater than zero')
+  if (value > invoiceAmount) throw new HttpError(400, 'Approved amount cannot exceed the invoice amount')
+  return Math.round(value * 100) / 100
+}
+
+async function secondApprovalRequired(status: string, amount: number): Promise<boolean> {
+  const [required, limit] = await Promise.all([
+    getBooleanSetting('require_second_approval', false),
+    getNumberSetting('auto_approve_limit', 0),
+  ])
+  return needsSecondApproval(status, amount, required, limit)
+}
+
 async function reassignContractVendor(
   supabase: ReturnType<typeof getSupabase>,
   contractId: string,
@@ -55,13 +109,13 @@ async function reassignContractVendor(
 }
 
 async function applyMasterVendorChange(
-  req: { user?: AuthUser; body?: Record<string, unknown> },
+  req: Request,
   contractId: string | null | undefined,
 ): Promise<{ error?: string; code?: string }> {
   const body = req.body ?? {}
   const vendorId = typeof body.vendor_id === 'string' ? body.vendor_id.trim() : ''
   if (!vendorId) return {}
-  if (!body.masterAccess || !isAdminRole(req.user?.role)) {
+  if (!hasMasterAccess(req) || !isAdminRole((req as { user?: AuthUser }).user?.role)) {
     return { error: 'Changing invoice vendor requires Master Access', code: 'MASTER_ACCESS_REQUIRED' }
   }
   if (!contractId) return { error: 'Select a contract before changing vendor' }
@@ -86,8 +140,11 @@ invoicesRouter.get('/invoices', authRequired, requirePermission('invoice.view'),
     if (status && status !== 'all') query = query.eq('status', status)
     if (contract && contract !== 'all') query = query.eq('contract_id', contract)
     if (search) {
-      const like = `%${search}%`
-      query = query.or(`invoice_no.ilike.${like},serial_no.ilike.${like}`)
+      const term = search.replace(/[,()\\]/g, ' ').trim().slice(0, 100)
+      if (term) {
+        const like = `%${term}%`
+        query = query.or(`invoice_no.ilike.${like},serial_no.ilike.${like}`)
+      }
     }
     if (fy && fy !== 'all') {
       const bounds = fiscalBoundsIso(fy)
@@ -101,8 +158,7 @@ invoicesRouter.get('/invoices', authRequired, requirePermission('invoice.view'),
     const { data, error } = await query
     if (error) {
       console.error('[invoices:list]', error.message)
-      res.status(500).json({ error: `Failed to load invoices: ${error.message}` })
-      return
+      throw new Error(`Failed to load invoices: ${error.message}`)
     }
     let invoices = data ?? []
     if (fy && fy !== 'all') {
@@ -145,17 +201,16 @@ invoicesRouter.post('/invoices', authRequired, requirePermission('invoice.create
     const supabase = getSupabase()
     const body = req.body ?? {}
     const user = (req as { user?: { id?: string; email?: string } }).user
-    const locked = body.masterAccess
+    const fields = normalizeInvoiceFields(body, { partial: false })
+    await enforceInvoiceSettings(fields)
+    const locked = hasMasterAccess(req)
       ? null
-      : writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(body))
+      : writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(fields))
     if (locked) {
       res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
       return
     }
-    const vendorChange = await applyMasterVendorChange(
-      req as { user?: AuthUser; body?: Record<string, unknown> },
-      body.contract_id ?? null,
-    )
+    const vendorChange = await applyMasterVendorChange(req, String(fields.contract_id ?? '') || null)
     if (vendorChange.error) {
       res.status(vendorChange.code === 'MASTER_ACCESS_REQUIRED' ? 403 : 400).json({
         error: vendorChange.error,
@@ -167,26 +222,12 @@ invoicesRouter.post('/invoices', authRequired, requirePermission('invoice.create
     const { data, error } = await supabase
       .from('invoices')
       .insert({
-        serial_no: body.serial_no ?? null,
-        processing_date: body.processing_date ?? body.invoice_date ?? null,
-        contract_id: body.contract_id ?? null,
-        invoice_no: body.invoice_no,
-        invoice_date: body.invoice_date ?? null,
-        t1: body.t1 ?? null,
-        t2: body.t2 ?? null,
-        t3: body.t3 ?? null,
-        location: body.location ?? null,
-        tanker_name: body.tanker_name ?? null,
-        trips: body.trips ?? null,
-        item_no: body.item_no ?? null,
-        cost_element: body.cost_element ?? null,
-        service_from: body.service_from ?? null,
-        service_to: body.service_to ?? null,
-        amount: body.amount ?? 0,
-        status: body.status ?? 'Pending',
-        remarks: body.remarks ?? null,
+        ...fields,
+        processing_date: fields.processing_date ?? fields.invoice_date ?? null,
+        status: 'Pending',
         created_by: user?.email,
         updated_by: user?.email,
+        updated_at: now,
       })
       .select()
       .single()
@@ -240,27 +281,38 @@ invoicesRouter.put('/invoices/:id', authRequired, requirePermission('invoice.upd
     const supabase = getSupabase()
     const body = req.body ?? {}
     const user = (req as { user?: { email?: string } }).user
-    const { data: existing } = await supabase
-      .from('invoices')
-      .select('invoice_date, service_from, service_to, contract_id')
-      .eq('id', req.params.id)
-      .maybeSingle()
+    const master = hasMasterAccess(req)
+    const { data: existing } = await supabase.from('invoices').select('*').eq('id', req.params.id).maybeSingle()
     if (!existing) {
-      res.status(400).json({ error: 'Invoice not found' })
+      res.status(404).json({ error: 'Invoice not found' })
       return
     }
+    assertEditable(existing.status, master)
+    const rowVersion = Number(body.row_version)
+    if (!Number.isInteger(rowVersion) || rowVersion < 1) {
+      throw new HttpError(428, 'row_version is required; reload the invoice and try again')
+    }
+    const { row_version: _rowVersion, masterAccess: _masterAccess, vendor_id: _vendorId, ...rawFields } = body
+    const fields = normalizeInvoiceFields(rawFields, { partial: true })
+    await enforceInvoiceSettings(fields, String(req.params.id))
+    if (
+      fields.contract_id !== undefined &&
+      fields.contract_id !== existing.contract_id &&
+      !master
+    ) {
+      throw new HttpError(403, 'Changing the contract requires Master Access')
+    }
     const key = actorKey(req as { user?: AuthUser })
-    const locked = body.masterAccess
+    const locked = master
       ? null
-      : writeBlocked(key, invoiceBudgetDate(existing))
-        || writeBlocked(key, invoiceBudgetDate(body))
+      : writeBlocked(key, invoiceBudgetDate(existing)) || writeBlocked(key, invoiceBudgetDate(fields))
     if (locked) {
       res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
       return
     }
     const vendorChange = await applyMasterVendorChange(
-      req as { user?: AuthUser; body?: Record<string, unknown> },
-      (body.contract_id as string | null | undefined) ?? existing.contract_id,
+      req,
+      (fields.contract_id as string | null | undefined) ?? existing.contract_id,
     )
     if (vendorChange.error) {
       res.status(vendorChange.code === 'MASTER_ACCESS_REQUIRED' ? 403 : 400).json({
@@ -269,19 +321,41 @@ invoicesRouter.put('/invoices/:id', authRequired, requirePermission('invoice.upd
       })
       return
     }
-    const { row_version, masterAccess: _masterAccess, vendor_id: _vendorId, ...updates } = body
+    const amountChanged = fields.amount !== undefined && Number(fields.amount) !== Number(existing.amount)
+    const contractChanged = fields.contract_id !== undefined && fields.contract_id !== existing.contract_id
+    const needsReapproval = amountChanged || contractChanged
+    if (needsReapproval) {
+      const { data: pos } = await supabase.from('po_versions').select('id').eq('invoice_id', req.params.id).limit(1)
+      if ((pos ?? []).length) {
+        throw new HttpError(409, 'Cannot change amount or contract after a payment order has been generated')
+      }
+    }
     const { data, error } = await supabase
       .from('invoices')
       .update({
-        ...updates,
+        ...fields,
+        ...(needsReapproval
+          ? {
+              status: 'Pending',
+              approved_by: null,
+              approved_date: null,
+              approved_amount: null,
+              first_approved_by: null,
+              first_approved_at: null,
+              second_approved_by: null,
+              second_approved_at: null,
+            }
+          : {}),
+        row_version: rowVersion + 1,
         updated_at: new Date().toISOString(),
         updated_by: user?.email,
       })
       .eq('id', req.params.id)
+      .eq('row_version', rowVersion)
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Invoice not found' })
+      res.status(409).json({ error: 'Invoice changed since it was loaded; reload and try again' })
       return
     }
     await audit('Update', 'Invoice', data.id, `Invoice ${data.invoice_no} updated`)
@@ -296,13 +370,14 @@ invoicesRouter.delete('/invoices/:id', authRequired, requirePermission('invoice.
     const supabase = getSupabase()
     const { data: existing } = await supabase
       .from('invoices')
-      .select('invoice_date, service_from')
+      .select('invoice_date, service_from, status')
       .eq('id', req.params.id)
       .maybeSingle()
     if (!existing) {
-      res.status(400).json({ error: 'Invoice not found' })
+      res.status(404).json({ error: 'Invoice not found' })
       return
     }
+    assertDeletable(existing.status)
     const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(existing))
     if (locked) {
       res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
@@ -313,9 +388,14 @@ invoicesRouter.delete('/invoices/:id', authRequired, requirePermission('invoice.
       res.status(400).json({ error: 'Cannot delete invoice with generated payment orders' })
       return
     }
-    const { error } = await supabase.from('invoices').delete().eq('id', req.params.id)
-    if (error) {
-      res.status(400).json({ error: error.message })
+    const { data: deleted, error } = await supabase
+      .from('invoices')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('status', existing.status)
+      .select('id')
+    if (error || !deleted?.length) {
+      res.status(409).json({ error: 'Invoice changed while deleting; reload and try again' })
       return
     }
     await audit('Delete', 'Invoice', String(req.params.id), 'Invoice deleted')
@@ -380,15 +460,17 @@ invoicesRouter.post('/invoices/bulk-approve', authRequired, requirePermission('i
     const now = new Date().toISOString()
     let approved = 0
     let poCreated = 0
+    let awaitingSecond = 0
     const failed: string[] = []
+    const skipped: string[] = []
     for (const id of ids) {
-      const { data: inv } = await supabase
-        .from('invoices')
-        .select('id, invoice_no, status, invoice_date, service_from')
-        .eq('id', id)
-        .maybeSingle()
+      const { data: inv } = await supabase.from('invoices').select('*').eq('id', id).maybeSingle()
       if (!inv) {
         failed.push(id)
+        continue
+      }
+      if (!canApprove(inv.status)) {
+        skipped.push(id)
         continue
       }
       const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(inv))
@@ -396,16 +478,47 @@ invoicesRouter.post('/invoices/bulk-approve', authRequired, requirePermission('i
         res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
         return
       }
-      const { error } = await supabase
+      const second = await secondApprovalRequired(inv.status, Number(inv.amount) || 0)
+      if (second && !inv.first_approved_by) {
+        const { data: firstRows, error } = await supabase
+          .from('invoices')
+          .update({
+            first_approved_by: user?.email ?? null,
+            first_approved_at: now,
+            row_version: (Number(inv.row_version) || 1) + 1,
+            updated_at: now,
+            updated_by: user?.email,
+          })
+          .eq('id', id)
+          .eq('row_version', Number(inv.row_version) || 1)
+          .select('id')
+        if (error || !firstRows?.length) {
+          failed.push(id)
+          continue
+        }
+        awaitingSecond++
+        await audit('FirstApprove', 'Invoice', id, `Invoice ${inv.invoice_no ?? id} recorded first approval`)
+        continue
+      }
+      if (second && inv.first_approved_by === user?.email) {
+        skipped.push(id)
+        continue
+      }
+      const { data: approvedRows, error } = await supabase
         .from('invoices')
         .update({
           status: 'Approved',
           approved_by: user?.email,
           approved_date: now,
+          ...(second ? { second_approved_by: user?.email ?? null, second_approved_at: now } : {}),
+          row_version: (Number(inv.row_version) || 1) + 1,
           updated_at: now,
+          updated_by: user?.email,
         })
         .eq('id', id)
-      if (error) {
+        .eq('row_version', Number(inv.row_version) || 1)
+        .select('id')
+      if (error || !approvedRows?.length) {
         failed.push(id)
         continue
       }
@@ -416,7 +529,7 @@ invoicesRouter.post('/invoices/bulk-approve', authRequired, requirePermission('i
         if (created) poCreated++
       }
     }
-    res.json({ approved, poCreated, failed })
+    res.json({ approved, poCreated, awaitingSecond, failed, skipped })
   } catch (err) {
     next(err)
   }
@@ -438,33 +551,48 @@ invoicesRouter.post('/invoices/bulk-reject', authRequired, requirePermission('in
     }
     const now = new Date().toISOString()
     let rejected = 0
+    const skipped: string[] = []
     for (const id of ids) {
-      const { data: inv } = await supabase
-        .from('invoices')
-        .select('id, invoice_no, invoice_date, service_from')
-        .eq('id', id)
-        .maybeSingle()
-      if (!inv) continue
+      const { data: inv } = await supabase.from('invoices').select('*').eq('id', id).maybeSingle()
+      if (!inv) {
+        skipped.push(id)
+        continue
+      }
+      if (!canReject(inv.status)) {
+        skipped.push(id)
+        continue
+      }
       const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(inv))
       if (locked) {
         res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
         return
       }
-      const { error } = await supabase
+      const { data: rejectedRows, error } = await supabase
         .from('invoices')
         .update({
           status: 'Rejected',
           approved_by: user?.email,
           approved_date: now,
+          first_approved_by: null,
+          first_approved_at: null,
+          second_approved_by: null,
+          second_approved_at: null,
           remarks: reason,
+          row_version: (Number(inv.row_version) || 1) + 1,
           updated_at: now,
+          updated_by: user?.email,
         })
         .eq('id', id)
-      if (error) continue
+        .eq('row_version', Number(inv.row_version) || 1)
+        .select('id')
+      if (error || !rejectedRows?.length) {
+        skipped.push(id)
+        continue
+      }
       rejected++
       await audit('BulkReject', 'Invoice', id, `Invoice ${inv.invoice_no ?? id} bulk-rejected: ${reason}`)
     }
-    res.json({ rejected })
+    res.json({ rejected, skipped })
   } catch (err) {
     next(err)
   }
@@ -475,44 +603,91 @@ invoicesRouter.post('/invoices/:id/approve', authRequired, requirePermission('in
     const supabase = getSupabase()
     const user = (req as { user?: { email?: string } }).user
     const { remarks, approvedAmount } = req.body ?? {}
-    const { data: existing } = await supabase
-      .from('invoices')
-      .select('invoice_date, service_from')
-      .eq('id', req.params.id)
-      .maybeSingle()
-    const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(existing ?? {}))
+    const { data: existing } = await supabase.from('invoices').select('*').eq('id', req.params.id).maybeSingle()
+    if (!existing) {
+      res.status(404).json({ error: 'Invoice not found' })
+      return
+    }
+    assertCanApprove(existing.status)
+    const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(existing))
     if (locked) {
       res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
       return
     }
+    const invoiceAmount = Number(existing.amount) || 0
+    const approved = parseApprovedAmount(approvedAmount, invoiceAmount)
+    const effectiveAmount = approved ?? invoiceAmount
+    const second = await secondApprovalRequired(existing.status, effectiveAmount)
+    const now = new Date().toISOString()
+    const remarksValue = remarks !== undefined ? String(remarks).trim() || null : existing.remarks
+    const rowVersion = Number(existing.row_version) || 1
+
+    if (second && !existing.first_approved_by) {
+      const { data, error } = await supabase
+        .from('invoices')
+        .update({
+          first_approved_by: user?.email ?? null,
+          first_approved_at: now,
+          approved_amount: approved ?? existing.approved_amount ?? null,
+          remarks: remarksValue,
+          row_version: rowVersion + 1,
+          updated_at: now,
+          updated_by: user?.email,
+        })
+        .eq('id', req.params.id)
+        .eq('row_version', rowVersion)
+        .select()
+        .single()
+      if (error || !data) {
+        res.status(409).json({ error: 'Invoice changed while approving; reload and try again' })
+        return
+      }
+      await audit('FirstApprove', 'Invoice', data.id, `Invoice ${data.invoice_no} recorded first approval`)
+      res.json({ invoice: data, po: null, requiresSecondApproval: true })
+      return
+    }
+
+    if (second && existing.first_approved_by === user?.email) {
+      res.status(400).json({ error: 'Second approval must be given by a different user' })
+      return
+    }
+
     const { data, error } = await supabase
       .from('invoices')
       .update({
         status: 'Approved',
         approved_by: user?.email,
-        approved_date: new Date().toISOString(),
-        approved_amount: approvedAmount ?? null,
-        remarks: remarks ?? null,
-        updated_at: new Date().toISOString(),
+        approved_date: now,
+        approved_amount: approved ?? (second ? existing.approved_amount : null),
+        remarks: remarksValue,
+        ...(second ? { second_approved_by: user?.email ?? null, second_approved_at: now } : {}),
+        row_version: rowVersion + 1,
+        updated_at: now,
+        updated_by: user?.email,
       })
       .eq('id', req.params.id)
+      .eq('row_version', rowVersion)
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Invoice not found' })
+      res.status(409).json({ error: 'Invoice changed while approving; reload and try again' })
       return
     }
-    await audit('Approve', 'Invoice', data.id, `Invoice ${data.invoice_no} approved`)
+    await audit(
+      second ? 'SecondApprove' : 'Approve',
+      'Invoice',
+      data.id,
+      `Invoice ${data.invoice_no} approved${second ? ' by second approver' : ''}`,
+    )
     let po: { id: string } | null = null
     if (await shouldAutoGeneratePo()) {
       const generated = await createPo(supabase, data.id, user?.email)
       if (generated.error) {
-        res.status(500).json({ error: `Invoice approved but PO generation failed: ${generated.error}` })
-        return
+        throw new Error(`Invoice approved but PO generation failed: ${generated.error}`)
       }
       po = generated.po
     }
-    res.json({ invoice: data, po })
+    res.json({ invoice: data, po, requiresSecondApproval: false })
   } catch (err) {
     next(err)
   }
@@ -527,30 +702,39 @@ invoicesRouter.post('/invoices/:id/reject', authRequired, requirePermission('inv
       res.status(400).json({ error: 'Rejection reason is required' })
       return
     }
-    const { data: existing } = await supabase
-      .from('invoices')
-      .select('invoice_date, service_from')
-      .eq('id', req.params.id)
-      .maybeSingle()
-    const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(existing ?? {}))
+    const { data: existing } = await supabase.from('invoices').select('*').eq('id', req.params.id).maybeSingle()
+    if (!existing) {
+      res.status(404).json({ error: 'Invoice not found' })
+      return
+    }
+    assertCanReject(existing.status)
+    const locked = writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(existing))
     if (locked) {
       res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
       return
     }
+    const now = new Date().toISOString()
     const { data, error } = await supabase
       .from('invoices')
       .update({
         status: 'Rejected',
         approved_by: user?.email,
-        approved_date: new Date().toISOString(),
+        approved_date: now,
+        first_approved_by: null,
+        first_approved_at: null,
+        second_approved_by: null,
+        second_approved_at: null,
         remarks: reason,
-        updated_at: new Date().toISOString(),
+        row_version: (Number(existing.row_version) || 1) + 1,
+        updated_at: now,
+        updated_by: user?.email,
       })
       .eq('id', req.params.id)
+      .eq('row_version', Number(existing.row_version) || 1)
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Invoice not found' })
+      res.status(409).json({ error: 'Invoice changed while rejecting; reload and try again' })
       return
     }
     await audit('Reject', 'Invoice', data.id, `Invoice ${data.invoice_no} rejected: ${reason}`)
@@ -607,8 +791,7 @@ invoicesRouter.get('/invoices/:id/po', authRequired, requirePermission('invoice.
       .eq('invoice_id', req.params.id)
       .order('generated_at', { ascending: false })
     if (error) {
-      res.status(500).json({ error: `Failed to load payment orders: ${error?.message}` })
-      return
+      throw new Error(`Failed to load payment orders: ${error?.message}`)
     }
     res.json({ poVersions: data ?? [] })
   } catch (err) {

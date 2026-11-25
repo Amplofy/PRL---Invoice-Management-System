@@ -18,6 +18,13 @@ export const SYSTEM_ROLE_NAMES = new Set([
   'finance',
 ])
 
+/**
+ * Names that must never be created or renamed into. `superadmin` used to be
+ * treated as an admin alias without being a protected system role, which made
+ * a custom role with that name an escalation path.
+ */
+export const RESERVED_ROLE_NAMES = new Set([...SYSTEM_ROLE_NAMES, 'superadmin'])
+
 export class UserValidationError extends Error {
   status = 400
   constructor(message: string) {
@@ -101,6 +108,10 @@ export function isSystemRole(id: string, name?: string | null): boolean {
   return SYSTEM_ROLE_NAMES.has((name ?? '').toLowerCase())
 }
 
+export function isReservedRoleName(name: string): boolean {
+  return RESERVED_ROLE_NAMES.has(name.trim().toLowerCase())
+}
+
 export function isAdminSeat(row: DirectorySeat, adminRoleId = ADMIN_ROLE_ID): boolean {
   return row.role_id === adminRoleId && row.status === 'active'
 }
@@ -162,8 +173,13 @@ export function assertCanDeleteRole(opts: { roleId: string; name?: string | null
 }
 
 export function assertCanRenameRole(opts: { roleId: string; currentName: string; nextName: string }): void {
-  if (isSystemRole(opts.roleId, opts.currentName) && opts.nextName !== opts.currentName.toLowerCase()) {
+  const current = opts.currentName.trim().toLowerCase()
+  const next = opts.nextName.trim().toLowerCase()
+  if (isSystemRole(opts.roleId, current) && next !== current) {
     throw new UserValidationError('System role names cannot be changed')
+  }
+  if (next !== current && isReservedRoleName(next)) {
+    throw new UserValidationError('That role name is reserved')
   }
 }
 

@@ -1,4 +1,4 @@
-import type { BadgeTone } from '../components/ui/StatusBadge'
+import type { BadgeTone } from './statusTone'
 
 export const PO_STATUS = {
   Generated: 'Generated',

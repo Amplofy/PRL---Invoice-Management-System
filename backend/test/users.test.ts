@@ -157,6 +157,14 @@ describe('usersService roles', () => {
     )
     assertCanRenameRole({ roleId: ADMIN_ROLE_ID, currentName: 'admin', nextName: 'admin' })
     assertCanRenameRole({ roleId: 'custom', currentName: 'night-shift', nextName: 'weekend' })
+    assert.throws(
+      () => assertCanRenameRole({ roleId: 'custom', currentName: 'night-shift', nextName: 'admin' }),
+      /reserved/,
+    )
+    assert.throws(
+      () => assertCanRenameRole({ roleId: 'custom', currentName: 'night-shift', nextName: 'superadmin' }),
+      /reserved/,
+    )
   })
 
   it('builds a unique username from email', () => {

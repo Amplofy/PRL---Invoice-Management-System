@@ -177,6 +177,10 @@ export function isMiscCostElement(code: string | null | undefined): boolean {
 }
 
 /** Unpaid invoices of a closed FY sit on the accrual ledger, not year spend. */
+export function isAccrualOpenStatus(status: string | null | undefined): boolean {
+  return status === 'Pending' || status === 'Approved'
+}
+
 export function isAccrualOpenInvoice(inv: {
   service_from?: string | null
   service_to?: string | null
@@ -185,8 +189,7 @@ export function isAccrualOpenInvoice(inv: {
 }): boolean {
   const fy = invoiceBudgetFy(inv)
   if (!fy || !isClosedFiscalYear(fy)) return false
-  const st = String(inv.status ?? '')
-  return st === 'Pending' || st === 'Approved' || st === 'Draft'
+  return isAccrualOpenStatus(inv.status)
 }
 
 export function costCategory(code: string | null | undefined): 'OPEX' | 'CAPEX' | 'Uncategorized' {

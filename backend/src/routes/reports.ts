@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
-import { authRequired } from '../middleware/auth.js'
+import { authRequired, requirePermission } from '../middleware/auth.js'
 import { invoiceApprovedAmount, PO_STATUS, poGeneratedAmount, poReleasedAmount } from '../services/poFinance.js'
 import { invoiceBudgetDate, invoiceBudgetFy } from '../services/fyLock.js'
 import { vendorNameOf } from '../services/embed.js'
@@ -17,7 +17,7 @@ function currentFiscalYear(d = new Date()): string {
   return `FY${String(y).slice(2)}`
 }
 
-reportsRouter.get('/reports/dashboard', authRequired, async (req, res, next) => {
+reportsRouter.get('/reports/dashboard', authRequired, requirePermission('invoice.view'), async (req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data: invoices } = await supabase.from('invoices').select(
@@ -133,7 +133,7 @@ reportsRouter.get('/reports/dashboard', authRequired, async (req, res, next) => 
   }
 })
 
-reportsRouter.get('/reports/summary', authRequired, async (_req, res, next) => {
+reportsRouter.get('/reports/summary', authRequired, requirePermission('reports.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data: invoices } = await supabase.from('invoices').select(

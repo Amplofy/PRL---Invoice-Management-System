@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
 import { authRequired, requireRole } from '../middleware/auth.js'
+import { upsertSetting } from '../services/settingsService.js'
+import { audit } from '../services/auditService.js'
 
 export const settingsRouter = Router()
 
@@ -9,8 +11,7 @@ settingsRouter.get('/', authRequired, async (_req, res, next) => {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('app_settings').select('key, value').order('key')
     if (error) {
-      res.status(500).json({ error: `Failed to load settings: ${error?.message}` })
-      return
+      throw new Error(`Failed to load settings: ${error?.message}`)
     }
     const settings = (data ?? []).filter((row) => (row as { key?: string }).key !== 'fy_lock_password')
     res.json({ settings })
@@ -26,14 +27,14 @@ settingsRouter.put('/', authRequired, requireRole('admin'), async (req, res, nex
       res.status(400).json({ error: 'settings array is required' })
       return
     }
-    const supabase = getSupabase()
+    let updated = 0
     for (const entry of entries) {
       if (!entry?.key || entry.key === 'fy_lock_password') continue
-      await supabase
-        .from('app_settings')
-        .upsert({ key: entry.key, value: String(entry.value ?? '') }, { onConflict: 'key' })
+      await upsertSetting(entry.key, String(entry.value ?? '').slice(0, 20_000))
+      updated++
     }
-    res.json({ ok: true, updated: entries.length })
+    await audit('Update', 'Settings', 'app_settings', `Updated ${updated} application settings`)
+    res.json({ ok: true, updated })
   } catch (err) {
     next(err)
   }

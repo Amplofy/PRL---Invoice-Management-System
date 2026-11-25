@@ -1,4 +1,4 @@
-import { invoiceBudgetFy, isClosedFiscalYear } from './fiscal'
+import { invoiceBudgetFy, isAccrualOpenStatus, isClosedFiscalYear } from './fiscal'
 import { invoiceApprovedAmount, poReleasedAmount } from './paymentOrder'
 
 export const RELEASED_VIA = [
@@ -27,7 +27,7 @@ export function isUnpaidPriorYearInvoice(
 ): boolean {
   const fy = invoiceBudgetFy(invoice)
   if (!fy || !isClosedFiscalYear(fy, asOf)) return false
-  return String(invoice.status ?? '') !== 'Paid'
+  return isAccrualOpenStatus(invoice.status)
 }
 
 export function invoiceAccrualAmount(inv: { amount?: unknown; approved_amount?: unknown }): number {
@@ -71,7 +71,7 @@ export function accrualForFy(
 ): AccrualSnapshot {
   const ofFy = invoices.filter((i) => invoiceBudgetFy(i) === fy)
   const unpaid = ofFy
-    .filter((i) => String(i.status ?? '') !== 'Paid')
+    .filter((i) => isAccrualOpenStatus(i.status))
     .reduce((s, i) => s + invoiceAccrualAmount(i), 0)
   const consumed = paymentOrders.reduce((s, p) => {
     if (invoiceBudgetFy(p.invoices ?? {}) !== fy) return s
