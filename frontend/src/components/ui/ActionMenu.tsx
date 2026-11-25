@@ -52,26 +52,27 @@ export default function ActionMenu({
           <>
             <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
             <div
-              className="glass-strong pop-in fixed z-50 w-52 rounded-2xl p-2"
+              className="action-menu-panel glass-strong pop-in fixed z-50 w-52 rounded-2xl p-2"
               style={{
                 top: Math.min((rect?.bottom ?? 0) + 8, window.innerHeight - 120),
                 right: Math.max(8, window.innerWidth - (rect?.right ?? 0)),
               }}
             >
               <div className="space-y-0.5">
-                {items.map((item) => {
+                {items.map((item, i) => {
                   const active = activeKey === item.key
                   return (
                     <button
                       key={item.key}
                       type="button"
                       disabled={item.disabled}
+                      style={{ ['--i' as string]: String(i) }}
                       onClick={() => {
                         if (item.disabled) return
                         item.onSelect()
                         setOpen(false)
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--surface-hover)] ${
+                      className={`command-item flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--surface-hover)] ${
                         active ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-dim)]'
                       }`}
                     >

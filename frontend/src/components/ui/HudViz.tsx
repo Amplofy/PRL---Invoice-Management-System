@@ -57,6 +57,10 @@ export function HudRing({
         </defs>
         <circle cx={cx} cy={cy} r={(r0 + r1) / 2} className="hud-ring-well" />
         <circle cx={cx} cy={cy} r={r0 - 7} className="hud-ring-inner" />
+        <g className="hud-orbit">
+          <circle cx={cx} cy={cy} r={r1 + 7} className="hud-orbit-track" />
+          <circle cx={cx} cy={cy - (r1 + 7)} r="2.4" className="hud-orbit-dot" />
+        </g>
         {parts.map((p) =>
           p.span <= gap + 0.4 ? null : (
             <path

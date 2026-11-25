@@ -203,6 +203,7 @@ export function InvoiceValueChart({
           className="ivc-stroke"
           style={{ stroke: color, ['--len' as string]: String(pathLen) }}
         />
+        <path d={line} className="ivc-surge" style={{ stroke: color }} />
         {activePt && hover != null && (
           <line className="ivc-scan" x1={activePt.x} x2={activePt.x} y1={pad.t} y2={pad.t + innerH} />
         )}

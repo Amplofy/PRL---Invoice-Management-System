@@ -39,6 +39,7 @@ import { type InvoiceListQuery } from '../lib/invoiceListQuery'
 import { InvoiceValueChart } from '../components/ui/InvoiceValueChart'
 import { HudRing } from '../components/ui/HudViz'
 import { Select } from '../components/ui/Field'
+import LivePill from '../components/ui/LivePill'
 
 interface DashboardData {
   kpis: {
@@ -336,7 +337,10 @@ export default function DashboardPage() {
             <div className="ct-spotlight-title">
               {greeting()}, <span className="gradient-text">Control Tower</span>
             </div>
-            <div className="ct-spotlight-date">{today}</div>
+            <div className="ct-spotlight-date flex flex-wrap items-center gap-2">
+              {today}
+              <LivePill label="Live workspace" showAge={false} />
+            </div>
           </div>
           <div className="ct-spotlight-stats">
             <span className="ct-spotlight-stat">

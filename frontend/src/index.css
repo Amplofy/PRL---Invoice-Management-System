@@ -385,11 +385,20 @@ body::before {
   background: var(--gradient-mesh), linear-gradient(180deg, var(--bg-3) 0%, var(--bg-2) 40%, var(--bg-1) 100%);
   background-attachment: fixed;
   pointer-events: none; z-index: 0;
-  animation: none;
+  animation: meshShift 38s ease-in-out infinite;
   transition: background 0.5s ease;
 }
 body::after {
-  content: none;
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 14% 18%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 38%),
+    radial-gradient(circle at 88% 76%, color-mix(in srgb, var(--accent-2) 7%, transparent), transparent 42%);
+  opacity: 0.7;
+  animation: ambientDrift 26s ease-in-out infinite;
 }
 @keyframes meshShift {
   0%, 100% { transform: translate(0, 0) scale(1); }
@@ -3195,6 +3204,433 @@ body.qa-lift .qa-root {
   0% { transform: scale(1); opacity: 0.45; }
   100% { transform: scale(3.1); opacity: 0; }
 }
+
+
+/* ================= Live workspace language ================= */
+@keyframes ambientDrift {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.55; }
+  50% { transform: translate3d(-1.2%, 1%, 0) scale(1.04); opacity: 0.8; }
+}
+@keyframes livePulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  70% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+@keyframes liveSheen {
+  0%, 65% { transform: translateX(-130%); }
+  100% { transform: translateX(130%); }
+}
+@keyframes chartWash {
+  0% { background-position: 130% 0; }
+  100% { background-position: -30% 0; }
+}
+@keyframes waveScan {
+  0% { transform: translateX(-140%) skewX(-14deg); opacity: 0; }
+  18% { opacity: 0.7; }
+  82% { opacity: 0.7; }
+  100% { transform: translateX(680%) skewX(-14deg); opacity: 0; }
+}
+@keyframes barSheen {
+  0% { background-position: 0 125%; }
+  100% { background-position: 0 -125%; }
+}
+@keyframes beamSweep {
+  0% { transform: translateX(-140%); }
+  100% { transform: translateX(430%); }
+}
+@keyframes ivcSurge {
+  to { stroke-dashoffset: -238; }
+}
+@keyframes hudOrbit {
+  to { transform: rotate(360deg); }
+}
+@keyframes hudDot {
+  0%, 100% { opacity: 0.65; r: 2.2; }
+  50% { opacity: 1; r: 3; }
+}
+@keyframes menuItemIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes railGlow {
+  0%, 100% { box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 38%, transparent); }
+  50% { box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 78%, transparent); }
+}
+@keyframes loginWave {
+  to { stroke-dashoffset: -420; }
+}
+@keyframes loginAurora {
+  0%, 100% { transform: translate3d(-2%, 0, 0) scale(1); opacity: 0.55; }
+  50% { transform: translate3d(3%, -2%, 0) scale(1.08); opacity: 0.9; }
+}
+@keyframes loginScan {
+  0% { transform: translateX(-160%) skewX(-14deg); opacity: 0; }
+  15% { opacity: 0.8; }
+  85% { opacity: 0.8; }
+  100% { transform: translateX(420%) skewX(-14deg); opacity: 0; }
+}
+@keyframes ctaGlow {
+  0%, 100% { box-shadow: 0 6px 22px color-mix(in srgb, var(--accent) 38%, transparent); }
+  50% { box-shadow: 0 8px 34px color-mix(in srgb, var(--accent) 62%, transparent); }
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  position: relative;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.live-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 20%, color-mix(in srgb, var(--accent) 24%, transparent) 50%, transparent 80%);
+  transform: translateX(-130%);
+  animation: liveSheen 4.8s ease-in-out infinite;
+  pointer-events: none;
+}
+.live-pill-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: livePulse 2.4s ease-out infinite;
+}
+.live-pill-icon { opacity: 0.8; }
+.live-pill-age {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.header-energy-line {
+  position: absolute;
+  left: 7%;
+  right: 7%;
+  bottom: -1px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), var(--accent-3), transparent);
+  background-size: 240% 100%;
+  animation: energyFlow 7s linear infinite;
+  opacity: 0.55;
+  pointer-events: none;
+}
+.app-header { position: relative; }
+
+.chart-stage {
+  background-image: linear-gradient(100deg, transparent 36%, color-mix(in srgb, var(--accent) 7%, transparent) 50%, transparent 64%);
+  background-size: 240% 100%;
+  animation: chartWash 11s linear infinite;
+}
+.chart-live-tag {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.52rem;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  color: var(--text-muted);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.chart-live-tag .live-pill-dot { width: 4px; height: 4px; }
+
+.mix-wave { position: relative; }
+.mix-wave-scan {
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: 0;
+  width: 18%;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  mix-blend-mode: screen;
+  pointer-events: none;
+  animation: waveScan 6.5s linear infinite;
+}
+
+.ivc-surge {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 18 220;
+  opacity: 0.9;
+  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 55%, transparent));
+  pointer-events: none;
+  animation: ivcSurge 5.6s linear infinite;
+}
+
+.hud-orbit {
+  transform-box: view-box;
+  transform-origin: 100px 100px;
+  animation: hudOrbit 14s linear infinite;
+}
+.hud-orbit-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 22%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 8;
+}
+.hud-orbit-dot {
+  fill: var(--accent);
+  filter: drop-shadow(0 0 6px var(--accent));
+  animation: hudDot 2.4s ease-in-out infinite;
+}
+
+.kpi-rail {
+  position: absolute;
+  left: 1rem;
+  right: 1rem;
+  bottom: 0.45rem;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  background-size: 220% 100%;
+  opacity: 0.42;
+  pointer-events: none;
+  animation: energyFlow 5.2s linear infinite;
+}
+.kpi:hover .kpi-rail { opacity: 0.9; }
+
+.spend-wave-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 30%, rgba(255, 255, 255, 0.42) 50%, transparent 70%);
+  background-size: 100% 220%;
+  animation: barSheen 3.8s linear infinite;
+  animation-delay: calc(var(--i, 0) * 120ms);
+  pointer-events: none;
+}
+.report-fill::after {
+  left: -30%;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  animation: beamSweep 4.4s linear infinite;
+}
+.vendor-rank-fill::after,
+.util-bar > span::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 32%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+  animation: beamSweep 4.8s linear infinite;
+  pointer-events: none;
+}
+.vendor-rank-fill::after { animation-delay: calc(var(--i, 0) * 90ms); }
+
+.action-menu-panel {
+  position: fixed;
+  overflow: hidden;
+}
+.action-menu-panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  background-size: 220% 100%;
+  animation: energyFlow 4.2s linear infinite;
+  pointer-events: none;
+}
+.filter-command-panel {
+  position: fixed;
+  overflow: hidden auto;
+}
+.filter-command-panel::before {
+  content: '';
+  position: sticky;
+  top: 0;
+  display: block;
+  height: 1.5px;
+  margin: -0.375rem -0.375rem 0.375rem;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  background-size: 220% 100%;
+  animation: energyFlow 4.2s linear infinite;
+  pointer-events: none;
+}
+.data-toolbar {
+  position: relative;
+  overflow: hidden;
+}
+.data-toolbar::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  background-size: 220% 100%;
+  animation: energyFlow 5s linear infinite;
+  pointer-events: none;
+}
+.menu-panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  background-size: 220% 100%;
+  animation: energyFlow 4.2s linear infinite;
+  pointer-events: none;
+}
+.command-item {
+  animation: menuItemIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 18ms);
+}
+.nav-icon { transition: transform 0.3s var(--ease-spring), filter 0.3s ease; }
+.nav-item:hover .nav-icon { transform: translateY(-1px) scale(1.08); }
+.nav-item.active .nav-icon { animation: iconGlow 4.2s ease-in-out infinite; }
+@keyframes iconGlow {
+  0%, 100% { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 45%, transparent)); }
+  50% { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 85%, transparent)); }
+}
+.toast > div.absolute { animation: toastProgress 4.2s linear forwards; transform-origin: left center; }
+@keyframes toastProgress { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.menu-item {
+  animation: menuItemIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 16ms);
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+.menu-item:hover,
+.menu-item.is-active { transform: translateX(2px); }
+
+.modal-card { position: relative; }
+.modal-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 3;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), var(--accent-3), transparent);
+  background-size: 240% 100%;
+  animation: energyFlow 4.8s linear infinite;
+  pointer-events: none;
+}
+
+.data-table tbody tr { position: relative; }
+.data-table tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.data-table tbody tr:hover td { color: var(--text); }
+
+.btn svg { transition: transform 0.3s var(--ease-spring); }
+.btn:hover svg { transform: translateY(-1px) scale(1.08); }
+.chip.active { box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 34%, transparent); }
+.section-title::before { animation: railGlow 4.2s ease-in-out infinite; }
+
+/* ================= Login energy field ================= */
+.login-brand::before {
+  content: '';
+  position: absolute;
+  inset: -25% -20%;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 26% 38%, rgba(129, 140, 248, 0.34), transparent 38%),
+    radial-gradient(circle at 74% 62%, rgba(34, 211, 238, 0.18), transparent 42%);
+  animation: loginAurora 14s ease-in-out infinite;
+}
+.login-brand::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 34%;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.11), transparent);
+  animation: loginScan 10s linear infinite;
+}
+.login-energy {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 48%;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.login-energy svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.login-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(36px);
+  opacity: 0.5;
+}
+.login-orb-a {
+  width: 12rem; height: 12rem; left: 12%; bottom: 18%;
+  background: rgba(99, 102, 241, 0.55);
+  animation: orbFloat1 12s ease-in-out infinite;
+}
+.login-orb-b {
+  width: 9rem; height: 9rem; right: 8%; bottom: 26%;
+  background: rgba(34, 211, 238, 0.35);
+  animation: orbFloat2 15s ease-in-out infinite;
+}
+.login-orb-c {
+  width: 7rem; height: 7rem; left: 48%; bottom: 4%;
+  background: rgba(52, 211, 153, 0.28);
+  animation: orbFloat3 18s ease-in-out infinite;
+}
+.login-wave {
+  fill: none;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-dasharray: 90 330;
+  animation: loginWave 8s linear infinite;
+}
+.login-wave-a { stroke: rgba(165, 180, 252, 0.65); }
+.login-wave-b { stroke: rgba(110, 231, 183, 0.4); animation-duration: 11s; animation-delay: -2s; }
+.login-wave-c { stroke: rgba(244, 114, 182, 0.32); animation-duration: 14s; animation-delay: -5s; }
+.login-card { position: relative; overflow: hidden; }
+.login-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -30%;
+  width: 30%;
+  height: 2px;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  animation: beamSweep 5.2s linear infinite;
+  pointer-events: none;
+}
+.login-feature {
+  border-radius: 12px;
+  transition: transform 0.3s var(--ease-spring), background 0.3s ease;
+}
+.login-feature:hover {
+  transform: translateX(4px);
+  background: rgba(255, 255, 255, 0.06);
+}
+.login-cta { animation: ctaGlow 3.8s ease-in-out infinite; }
 
 /* ================= Reduced motion ================= */
 @media (prefers-reduced-motion: reduce) {
