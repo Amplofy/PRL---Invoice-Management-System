@@ -22,6 +22,9 @@ export default defineConfig({
       },
     },
   },
+  preview: {
+    allowedHosts: ['.prod-runtime.all-hands.dev'],
+  },
   server: {
     proxy: {
       '/api': {
