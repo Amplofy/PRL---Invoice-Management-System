@@ -1464,7 +1464,7 @@ export default function ReportsPage() {
                     legend: {
                       display: selectedFys.length > 1,
                       position: 'bottom',
-                      labels: { color: c.ticks, boxWidth: 10, padding: 10 },
+                      labels: { color: c.ticks, boxWidth: 7, boxHeight: 7, padding: 14, usePointStyle: true, pointStyle: 'circle' },
                     },
                     tooltip: {
                       ...tooltipMotion(),
@@ -1679,7 +1679,7 @@ export default function ReportsPage() {
                 layout: { padding: { top: 8, right: 6, bottom: 0, left: 2 } },
                 ...chartMotion('line'),
                 plugins: {
-                  legend: { position: 'bottom', labels: { color: c.ticks, boxWidth: 10, padding: 12 } },
+                  legend: { position: 'bottom', labels: { color: c.ticks, boxWidth: 7, boxHeight: 7, padding: 14, usePointStyle: true, pointStyle: 'circle' } },
                   tooltip: { ...tooltipMotion() },
                 },
                 scales: {

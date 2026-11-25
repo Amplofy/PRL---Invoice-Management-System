@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 
 function polar(cx: number, cy: number, r: number, deg: number) {
   const a = (deg * Math.PI) / 180
@@ -28,6 +28,7 @@ export function HudRing({
   onSlice?: (index: number) => void
   center?: ReactNode
 }) {
+  const uid = useId().replace(/:/g, '')
   const total = slices.reduce((s, x) => s + Math.max(0, x.value), 0)
   const cx = 100
   const cy = 100
@@ -46,13 +47,22 @@ export function HudRing({
   return (
     <div className="hud-ring">
       <svg viewBox="0 0 200 200" className="hud-ring-svg">
+        <defs>
+          {parts.map((p) => (
+            <linearGradient key={p.label} id={`hud-slice-${uid}-${p.index}`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor={p.color} stopOpacity="1" />
+              <stop offset="100%" stopColor={p.color} stopOpacity="0.72" />
+            </linearGradient>
+          ))}
+        </defs>
         <circle cx={cx} cy={cy} r={(r0 + r1) / 2} className="hud-ring-well" />
+        <circle cx={cx} cy={cy} r={r0 - 7} className="hud-ring-inner" />
         {parts.map((p) =>
           p.span <= gap + 0.4 ? null : (
             <path
               key={p.label}
               d={sectorPath(cx, cy, r0, r1, p.a0, p.a1)}
-              fill={p.color}
+              fill={`url(#hud-slice-${uid}-${p.index})`}
               className="hud-ring-slice"
               role={onSlice ? 'button' : undefined}
               tabIndex={onSlice ? 0 : undefined}

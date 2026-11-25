@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 
-export type ThemeId = 'default' | 'aurora' | 'sunset' | 'ocean' | 'matrix' | 'graphite' | 'prl'
+export type ThemeId = 'default' | 'midnight' | 'aurora' | 'sunset' | 'ocean' | 'matrix' | 'graphite' | 'prl'
 export type Mode = 'dark' | 'light'
 
 export interface ThemeState {
@@ -60,12 +60,14 @@ export function useTheme(): ThemeState {
   return ctx
 }
 
-export const THEME_IDS: ThemeId[] = ['default', 'aurora', 'sunset', 'ocean', 'matrix', 'graphite', 'prl']
+export const THEME_IDS: ThemeId[] = ['default', 'midnight', 'aurora', 'sunset', 'ocean', 'matrix', 'graphite', 'prl']
 
 export function themeLabel(t: ThemeId): string {
   switch (t) {
     case 'default':
       return 'Nebula'
+    case 'midnight':
+      return 'Midnight'
     case 'aurora':
       return 'Aurora'
     case 'sunset':
@@ -94,6 +96,12 @@ export const THEME_META: ThemeMeta[] = [
     label: 'Nebula',
     swatch: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
     tagline: 'Violet drift · corporate calm',
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight',
+    swatch: 'linear-gradient(135deg, #22d3ee, #8b5cf6 55%, #34d399)',
+    tagline: 'Deep space · electric data',
   },
   {
     id: 'aurora',

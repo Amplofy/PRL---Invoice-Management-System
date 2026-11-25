@@ -69,8 +69,24 @@ export function chartTransitions() {
 }
 
 export function tooltipMotion() {
-  if (reducedMotion()) return { animation: { duration: 0 } }
-  return { animation: { duration: 180, easing: SMOOTH } }
+  const style = {
+    backgroundColor: 'rgba(7, 11, 25, 0.95)',
+    borderColor: 'rgba(148, 163, 184, 0.24)',
+    borderWidth: 1,
+    cornerRadius: 10,
+    padding: 10,
+    caretSize: 5,
+    caretPadding: 8,
+    titleColor: '#f8fafc',
+    titleFont: { size: 12, weight: 700 as const },
+    bodyColor: '#cbd5e1',
+    bodyFont: { size: 12 },
+    displayColors: true,
+    boxPadding: 4,
+    usePointStyle: true,
+  }
+  if (reducedMotion()) return { animation: { duration: 0 }, ...style }
+  return { animation: { duration: 180, easing: SMOOTH }, ...style }
 }
 
 export function chartMotion(kind: 'bar' | 'line' | 'doughnut') {
@@ -175,21 +191,38 @@ export const reportBarCrown: Plugin<'bar'> = {
 
 export function doughnutSlice() {
   return {
-    hoverOffset: 0,
+    hoverOffset: 4,
     borderWidth: 0,
+    borderRadius: 8,
+    spacing: 3,
   }
 }
 
+function alphaColor(color: string, alpha: number): string {
+  const rgb = parseRgb(color)
+  return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : color
+}
+
 export function waveLine(color: string, fill = true) {
-  const fillColor = color.startsWith('#') && color.length === 7 ? `${color}33` : color
   return {
     borderColor: color,
-    backgroundColor: fillColor,
+    backgroundColor: (ctx: ScriptableContext<'line'>) => {
+      const area = ctx.chart.chartArea
+      if (!fill || !area) return alphaColor(color, 0.16)
+      const g = ctx.chart.ctx.createLinearGradient(0, area.top, 0, area.bottom)
+      g.addColorStop(0, alphaColor(color, 0.32))
+      g.addColorStop(0.55, alphaColor(color, 0.1))
+      g.addColorStop(1, alphaColor(color, 0))
+      return g
+    },
     fill,
-    tension: 0.28,
-    borderWidth: 2.25,
-    pointRadius: 3,
-    pointHoverRadius: 5.5,
-    pointHitRadius: 14,
+    tension: 0.38,
+    borderWidth: 2.5,
+    pointRadius: 0,
+    pointHoverRadius: 5,
+    pointHoverBorderWidth: 2,
+    pointHoverBackgroundColor: color,
+    pointHoverBorderColor: '#f8fafc',
+    pointHitRadius: 16,
   }
 }
