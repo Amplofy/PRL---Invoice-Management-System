@@ -27,7 +27,7 @@ function readStorage<T extends string>(key: string, fallback: T): T {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<Mode>(() => readStorage<Mode>(MODE_KEY, 'light'))
-  const [theme, setThemeState] = useState<ThemeId>(() => readStorage<ThemeId>(THEME_KEY, 'default'))
+  const [theme, setThemeState] = useState<ThemeId>(() => readStorage<ThemeId>(THEME_KEY, 'prl'))
 
   useEffect(() => {
     const root = document.documentElement
@@ -60,7 +60,7 @@ export function useTheme(): ThemeState {
   return ctx
 }
 
-export const THEME_IDS: ThemeId[] = ['default', 'midnight', 'aurora', 'sunset', 'ocean', 'matrix', 'graphite', 'prl']
+export const THEME_IDS: ThemeId[] = ['prl', 'default', 'midnight', 'aurora', 'sunset', 'ocean', 'matrix', 'graphite']
 
 export function themeLabel(t: ThemeId): string {
   switch (t) {
@@ -91,6 +91,12 @@ export interface ThemeMeta {
 }
 
 export const THEME_META: ThemeMeta[] = [
+  {
+    id: 'prl',
+    label: 'PRL',
+    swatch: 'linear-gradient(135deg, #203070, #c62a2a)',
+    tagline: 'Pakistan Refinery · corporate pride',
+  },
   {
     id: 'default',
     label: 'Nebula',
@@ -132,11 +138,5 @@ export const THEME_META: ThemeMeta[] = [
     label: 'Graphite',
     swatch: 'linear-gradient(135deg, #f4f4f5, #a1a1aa)',
     tagline: 'Monochrome · quiet luxury',
-  },
-  {
-    id: 'prl',
-    label: 'PRL',
-    swatch: 'linear-gradient(135deg, #203070, #c62a2a)',
-    tagline: 'Pakistan Refinery · corporate pride',
   },
 ]

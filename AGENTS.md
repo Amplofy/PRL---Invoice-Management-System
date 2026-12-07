@@ -1,0 +1,65 @@
+# PRL-EOMS — Repository Notes
+
+Pakistan Refinery Ltd Enterprise Operations & Management Suite.
+
+## Layout
+
+- `frontend/` — Vite + React 19 + TypeScript + Tailwind 4. Demo mode uses `src/lib/mockApi.ts`; live mode calls the Express API.
+- `backend/` — Express 5 + TypeScript API. Supabase for data/auth, Resend for email.
+- `supabase/` — schema, RLS hardening, seed and migration SQL.
+
+## Commands
+
+```bash
+# frontend
+cd frontend && npm run dev -- --host 0.0.0.0 --port 12000
+cd frontend && npm run build && npm run lint
+
+# backend
+cd backend && npm run typecheck && npm test
+```
+
+## Conventions and invariants
+
+- Table columns use `useColumnVisibility(storageKey, defs)` from `frontend/src/lib/columns.ts`.
+  Each def has a `priority`; `COLUMN_BREAKPOINTS` auto-hides lower-priority columns on narrow viewports.
+  Defaults should be core columns only (priority 1, plus priority 2 at >=1200px). Bump the storage-key
+  suffix whenever defaults or widths change, otherwise saved layouts keep the old wide table.
+  Use `col.show(key)` for both headers and cells, and add `action-cell` to the action column. Keep its background transparent so the icons sit on the row surface.
+- Editable tables expose an explicit pencil/edit button in the action column. Rows also keep
+  `className="row-clickable"`, `tabIndex={0}`, Enter/Space handling, and `onClick`; child action buttons
+  must `stopPropagation()`.
+  Tables use fixed layout at desktop widths; below 640px they keep a 720px minimum and scroll horizontally.
+- Brand assets are served from `frontend/public/brand/` and resolved through `frontend/src/lib/assets.ts`.
+- Spreadsheet parsing uses ExcelJS on both sides. Legacy `.xls` is intentionally rejected; ask users to save as `.xlsx`.
+  Uploads are capped (20 MB, 100k rows, 200 columns) and `.xlsx` parsing is async.
+- File uploads go through `backend/src/middleware/upload.ts`; do not add inline multer instances.
+- Rate limits live in `backend/src/middleware/rateLimit.ts`. Set `UPSTASH_REDIS_REST_URL` and
+  `UPSTASH_REDIS_REST_TOKEN` to share fixed-window counters across instances; without them the limiter
+  falls back to process memory.
+- `backend/src/services/loginLockout.ts` has sync in-memory functions and `*Shared` async variants.
+  Auth routes use the shared variants, which fall back to memory when Upstash is not configured.
+- `Popover` keeps its panel open when the scroll originates inside the panel (menu lists, date picker),
+  and closes on outside scroll. Do not reintroduce a global scroll-close without this check.
+- `frontend/.oxlintrc.json` disables `react/set-state-in-effect`: route pages intentionally set loading
+  state while fetching in effects. Keep the remaining React compiler rules enabled.
+- Audit-log reads use `limit`/`offset` and return `total`/`hasMore`; keep the Load older control working.
+- Run `supabase/performance_indexes.sql` on existing databases for invoice date/status/audit indexes.
+- Imported files are validated by `backend/src/services/importValidation.ts` before any Storage or DB write, then stored in the private `import-files` bucket through `importLibrary.ts`.
+- Data Import is dynamic: `frontend/src/lib/importDetect.ts` scores every worksheet against every target
+  schema, picks the target/header row/columns, and the mapping page lets the user override target, sheet,
+  header row and field mapping. Layout templates persist per `type + header signature` in localStorage.
+- Delta Analyst is session-only: do not add comparison persistence or localStorage for its files/methods.
+
+## Security baseline
+
+- `npm audit --omit=dev` reports six moderate `glob@7` advisories pulled transitively by
+  ExcelJS/archiver in both packages. The non-breaking fix is unavailable and the vulnerable path is not
+  reachable from imported workbook data. Recheck when ExcelJS updates its archiver dependency.
+- Security headers are set in `backend/src/app.ts`, `frontend/public/_headers`, and `netlify.toml`.
+  The production CSP uses `script-src 'self'`; never add inline `<script>` to generated print HTML.
+  `printWhenReady()` in `frontend/src/lib/printWindow.ts` prints from the opener window instead.
+- DB errors returned to clients go through `publicDbError()` in `backend/src/services/dbErrors.ts`.
+  Do not return raw PostgREST `error.message` in a 4xx response.
+- Non-fatal DB failures use `logDbError(context, error)`; it logs the Postgres code, not row values.
+- Never log or commit `.env` values or Supabase service-role keys.

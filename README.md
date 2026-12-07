@@ -45,10 +45,10 @@ Built by **Abdul Moiz**.
 | **PO History** | Immutable record of generated, cleared, and rejected pay orders, including released amounts |
 | **Contracts** | Vendor service contracts with expiry badges and utilization |
 | **Reports** | FY-scoped spend, budget vs actual, sundry accrual ledger, cash pipeline, Excel workbook export |
-| **Data Import** | Upload CSV/XLSX/XLS/PDF → validate → admin-confirm → commit |
+| **Data Import** | Secure CSV/XLSX/PDF validation → custom folders/files → admin-confirm → commit |
 | **Follow-ups** | One-click pending-invoice reminders to surveyor emails |
 | **Compare** | Two-file diff with join key + column mapping + tolerance + discrepancy email |
-| **Admin** | Yearly budgets, sundry accruals, vendor emails, service matrix, cost elements, Master Access, audit log |
+| **Admin** | Yearly budgets, sundry accruals, vendor emails, product catalog, service matrix, cost elements, Master Access, audit log |
 | **Users & Roles** | Users, roles and permission coverage |
 
 ---
@@ -71,7 +71,7 @@ Built by **Abdul Moiz**.
 │   │   ├── routes/       # import, compare, followups, settings, master, invoices, reports, payment-orders
 │   │   ├── services/     # csv/excel/pdf parsers, import, compare, email, settings, audit
 │   │   └── middleware/   # auth (JWT), error handler
-│   ├── test/            # 156 tests (node:test)
+│   ├── test/            # 209 tests (node:test)
 │   └── .env.example
 └── supabase/
     ├── schema.sql             # tables + RLS (fresh installs)
@@ -79,6 +79,8 @@ Built by **Abdul Moiz**.
     ├── rls-hardening.sql      # lock anon access; API is the only data path
     ├── finance_po.sql         # additive: Paid status + finance PO columns
     ├── contract_services.sql  # additive: vendor_emails + contract_services
+    ├── products.sql           # additive: product catalog + service/invoice links
+    ├── invoice_services.sql   # additive: multi-service invoice lines + legacy backfill
     └── sundry_accruals.sql    # additive: released_via/reference + fy_accrual_overrides
 ```
 
@@ -87,7 +89,7 @@ Built by **Abdul Moiz**.
 ## 1. Supabase setup
 
 1. Create a project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor** and run `supabase/schema.sql`, then `supabase/seed.sql`, then `supabase/rls-hardening.sql`, then `supabase/security_hardening.sql`.
+2. Open **SQL Editor** and run `supabase/schema.sql`, then `supabase/seed.sql`, then `supabase/products.sql`, then `supabase/invoice_services.sql`, then `supabase/rls-hardening.sql`, then `supabase/security_hardening.sql`, then `supabase/import_library.sql`.
 3. Enable **Email** provider under **Authentication → Providers** (sign-ups), or create users from the dashboard.
 4. Copy credentials from **Project Settings → API**:
    - `Project URL` → `SUPABASE_URL`
@@ -129,6 +131,7 @@ Then set a password from the Supabase dashboard (Authentication → Users).
    - `CORS_ORIGIN` → your Netlify URL (e.g. `https://your-app.netlify.app`)
    - `PORT=10000`
    - `ALLOW_AUTH_AUTO_PROVISION=false` in production; only enable it while migrating existing Supabase Auth profiles into the directory
+   - Optional `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` to share rate limits and login lockouts across multiple Render instances
 
 ### Resend
 
@@ -203,7 +206,7 @@ Stored in `app_settings` and editable from **Admin → Email Templates**:
 
 ## Data model (summary)
 
-`profiles` · `roles` · `permissions` · `role_permissions` · `users` · `vendors` · `vendor_emails` · `contracts` · `contract_services` · `service_matrix` · `cost_elements` · `invoices` · `po_versions` · `audit_log` · `notifications` · `app_settings` · `import_logs` · `comparisons` · `comparison_results` · `discrepancy_emails` · `followup_emails`
+`profiles` · `roles` · `permissions` · `role_permissions` · `users` · `vendors` · `vendor_emails` · `products` · `contracts` · `contract_services` · `service_matrix` · `cost_elements` · `invoices` · `invoice_services` · `po_versions` · `audit_log` · `notifications` · `app_settings` · `import_logs` · `comparisons` · `comparison_results` · `discrepancy_emails` · `followup_emails`
 
 See `supabase/schema.sql` for the canonical DDL.
 
@@ -217,7 +220,7 @@ Invoice statuses (DB check constraint): `Pending` | `Approved` | `Rejected` | `D
 4. Finance may instead **Reject** the PO (`Rejected`). The invoice stays `Approved`.
 5. PO History records generate / clear / reject events. Reports show invoice approved, PO generated, and payment released side by side.
 
-Budget / accrual FY is the year in which **service ends** (`service_to`, else `invoice_date`).
+Budget / accrual FY is the year in which **service starts** (`service_from`, else `invoice_date`).
 
 Master Access (Admin) is required to increase a yearly budget line (including a closed FY) or to override Sundry Accrual. First budget entry from 0 is not an increase.
 
@@ -228,7 +231,9 @@ Master Access (Admin) is required to increase a yearly budget line (including a 
 - Permissions are enforced by the API, not only hidden in the UI. `audit.view` is separate from `reports.view`; `compare.data` and `followup.send` gate the document comparison and reminder modules.
 - The public schema is locked to the service role by `rls-hardening.sql` / `security_hardening.sql`. The browser only uses the Supabase anon key for Auth and talks to data through the Express API.
 - `security_hardening.sql` adds the dual-approval columns, `audit.view`, workflow settings, and a permission back-fill for existing databases.
-- `xlsx@0.18.5` has two unfixed advisories (prototype pollution and ReDoS). Spreadsheet uploads are capped at 20 MB and require `import.data` or `compare.data`; migrate to ExcelJS or the SheetJS CDN build before accepting untrusted spreadsheets.
+- The production CSP is set in `frontend/public/_headers` and `netlify.toml`; generated print documents do not use inline scripts.
+- Uploads are capped at 20 MB and checked for magic bytes, corrupt archives, ZIP bombs, macros, external links, embedded objects, PDF JavaScript/launch/embedded content, formula injection, control characters and the EICAR signature. Rejected files never receive a database record.
+- Delta Analyst runs in session memory only. Files and saved methods are cleared on sign-out and are never written to the comparison tables. The Data Import library is the only place files are stored, in the private `import-files` bucket with a SHA-256 checksum and validation record.
 
 ### Existing databases
 
@@ -237,7 +242,10 @@ Run in the SQL Editor, in order, skipping scripts already applied:
 1. `supabase/finance_po.sql` — Paid status + finance PO columns
 2. `supabase/contract_services.sql` — vendor emails + contract catalog services
 3. `supabase/sundry_accruals.sql` — `released_via` / `release_reference` + `fy_accrual_overrides`
+4. `supabase/products.sql` — product catalog, service-matrix links, invoice product snapshots
+5. `supabase/invoice_services.sql` — multi-service invoice lines and a one-row backfill for existing invoices
+6. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass
+7. `supabase/performance_indexes.sql` — invoice date/status and audit-log indexes for reports and the audit trail
+7. `supabase/import_library.sql` — custom import folders/files, checksums, validation records and the private `import-files` bucket
 
-4. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass
-
-Fresh installs use `schema.sql` + `seed.sql` + `rls-hardening.sql` + `security_hardening.sql`.
+Fresh installs use `schema.sql` + `seed.sql` + `products.sql` + `invoice_services.sql` + `rls-hardening.sql` + `security_hardening.sql` + `import_library.sql`.

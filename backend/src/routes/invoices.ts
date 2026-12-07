@@ -6,6 +6,7 @@ import { LOCKED_FY_MESSAGE, fiscalBoundsIso, invoiceBudgetDate, invoiceBudgetFy,
 import type { AuthUser } from '../types/index.js'
 import { invoiceApprovedAmount, PO_STATUS } from '../services/poFinance.js'
 import { normalizeContractEmbed } from '../services/embed.js'
+import { logDbError, publicDbError } from '../services/dbErrors.js'
 import { getBooleanSetting, getNumberSetting, getSetting } from '../services/settingsService.js'
 import { hasMasterAccess } from '../services/masterAccess.js'
 import { HttpError } from '../middleware/error.js'
@@ -20,8 +21,40 @@ import {
   needsSecondApproval,
   normalizeInvoiceFields,
 } from '../services/invoiceRules.js'
+import {
+  legacyServiceRows,
+  normalizeInvoiceServices,
+  replaceInvoiceServices,
+  saveInvoiceServices,
+  serviceSnapshot,
+  type NormalizedInvoiceService,
+} from '../services/invoiceServices.js'
 
 export const invoicesRouter = Router()
+
+function sortInvoiceServices(raw: unknown): NormalizedInvoiceService[] {
+  if (!Array.isArray(raw)) return []
+  return (raw as NormalizedInvoiceService[])
+    .map((row) => ({ ...row, line_no: Number(row.line_no ?? 1), amount: Number(row.amount ?? 0) }))
+    .sort((a, b) => a.line_no - b.line_no)
+}
+
+function serviceComparable(service: NormalizedInvoiceService) {
+  return [
+    service.t1,
+    service.t2 ?? '',
+    service.t3 ?? '',
+    service.product_id ?? '',
+    service.product ?? '',
+    service.location ?? '',
+    service.tanker_name ?? '',
+    service.trips ?? '',
+    service.cost_element ?? '',
+    service.service_from ?? '',
+    service.service_to ?? '',
+    Number(service.amount ?? 0).toFixed(2),
+  ]
+}
 
 function actorKey(req: { user?: AuthUser }): string {
   return req.user?.id || req.user?.email || 'anon'
@@ -78,10 +111,36 @@ async function enforceInvoiceSettings(
   }
 }
 
+async function enforceContractBalance(
+  contractId: string | null | undefined,
+  amount: number,
+  excludeInvoiceId?: string,
+): Promise<void> {
+  if (!contractId || !Number.isFinite(amount) || amount <= 0) return
+  const supabase = getSupabase()
+  const [{ data: contract }, { data: rows }] = await Promise.all([
+    supabase.from('contracts').select('id, value').eq('id', contractId).maybeSingle(),
+    supabase.from('invoices').select('id, amount, approved_amount, status').eq('contract_id', contractId),
+  ])
+  if (!contract) throw new HttpError(400, 'Contract not found')
+  const value = Number(contract.value ?? 0)
+  // A zero-value contract carries no cap; do not block every invoice on it.
+  if (!Number.isFinite(value) || value <= 0) return
+  const used = (rows ?? [])
+    .filter((row) => row.id !== excludeInvoiceId)
+    .filter((row) => ['Approved', 'Paid', 'Accepted'].includes(String(row.status ?? '')))
+    .reduce((sum, row) => sum + invoiceApprovedAmount(row), 0)
+  const remaining = Math.round((value - used) * 100) / 100
+  if (amount > remaining + 0.005) {
+    throw new HttpError(400, `Invoice amount exceeds remaining contract balance (Rs ${remaining.toFixed(2)})`)
+  }
+}
+
 function parseApprovedAmount(raw: unknown, invoiceAmount: number): number | null {
   if (raw === null || raw === undefined || raw === '') return null
   const value = Number(raw)
-  if (!Number.isFinite(value) || value <= 0) throw new HttpError(400, 'Approved amount must be greater than zero')
+  if (!Number.isFinite(value) || value < 0) throw new HttpError(400, 'Approved amount cannot be negative')
+  if (value === 0) return null
   if (value > invoiceAmount) throw new HttpError(400, 'Approved amount cannot exceed the invoice amount')
   return Math.round(value * 100) / 100
 }
@@ -105,7 +164,7 @@ async function reassignContractVendor(
     .from('contracts')
     .update({ vendor_id: vendorId, updated_at: new Date().toISOString() })
     .eq('id', contractId)
-  return error?.message ?? null
+  return error ? publicDbError(error, 'Could not reassign the contract vendor.') : null
 }
 
 async function applyMasterVendorChange(
@@ -140,7 +199,13 @@ invoicesRouter.get('/invoices', authRequired, requirePermission('invoice.view'),
     if (status && status !== 'all') query = query.eq('status', status)
     if (contract && contract !== 'all') query = query.eq('contract_id', contract)
     if (search) {
-      const term = search.replace(/[,()\\]/g, ' ').trim().slice(0, 100)
+      // Keep only characters that cannot break out of a PostgREST filter and
+      // strip SQL/PostgREST wildcards so `%` cannot turn into a match-all query.
+      const term = search
+        .replace(/[^a-zA-Z0-9 /\-.]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 100)
       if (term) {
         const like = `%${term}%`
         query = query.or(`invoice_no.ilike.${like},serial_no.ilike.${like}`)
@@ -157,7 +222,6 @@ invoicesRouter.get('/invoices', authRequired, requirePermission('invoice.view'),
 
     const { data, error } = await query
     if (error) {
-      console.error('[invoices:list]', error.message)
       throw new Error(`Failed to load invoices: ${error.message}`)
     }
     let invoices = data ?? []
@@ -183,14 +247,21 @@ invoicesRouter.get('/invoices/:id', authRequired, requirePermission('invoice.vie
     const supabase = getSupabase()
     const { data, error } = await supabase
       .from('invoices')
-      .select('*, contracts(*, vendors(name, email))')
+      .select('*, contracts(*, vendors(name, email)), invoice_services(*)')
       .eq('id', req.params.id)
       .maybeSingle()
     if (error || !data) {
       res.status(404).json({ error: 'Invoice not found' })
       return
     }
-    res.json({ invoice: { ...data, contracts: normalizeContractEmbed((data as { contracts?: unknown }).contracts) } })
+    const services = sortInvoiceServices((data as { invoice_services?: unknown }).invoice_services)
+    res.json({
+      invoice: {
+        ...data,
+        services: services.length ? services : legacyServiceRows(data as Record<string, unknown>),
+        contracts: normalizeContractEmbed((data as { contracts?: unknown }).contracts),
+      },
+    })
   } catch (err) {
     next(err)
   }
@@ -201,8 +272,17 @@ invoicesRouter.post('/invoices', authRequired, requirePermission('invoice.create
     const supabase = getSupabase()
     const body = req.body ?? {}
     const user = (req as { user?: { id?: string; email?: string } }).user
-    const fields = normalizeInvoiceFields(body, { partial: false })
+    const services = Array.isArray(body.services) && body.services.length
+      ? await normalizeInvoiceServices(String(body.contract_id ?? ''), body.services, hasMasterAccess(req))
+      : null
+    const fields = normalizeInvoiceFields(
+      services ? { ...body, ...serviceSnapshot(services) } : body,
+      { partial: false },
+    )
+    if (!fields.invoice_date) throw new HttpError(400, 'Invoice date is required')
+    if (!fields.contract_id) throw new HttpError(400, 'Contract is required')
     await enforceInvoiceSettings(fields)
+    await enforceContractBalance(String(fields.contract_id ?? ''), Number(fields.amount))
     const locked = hasMasterAccess(req)
       ? null
       : writeBlocked(actorKey(req as { user?: AuthUser }), invoiceBudgetDate(fields))
@@ -232,8 +312,16 @@ invoicesRouter.post('/invoices', authRequired, requirePermission('invoice.create
       .select()
       .single()
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save invoice.') })
       return
+    }
+    if (services) {
+      try {
+        await saveInvoiceServices(supabase, data.id, services)
+      } catch (err) {
+        await supabase.from('invoices').delete().eq('id', data.id)
+        throw err
+      }
     }
     await audit('Create', 'Invoice', data.id, `Invoice ${data.invoice_no} created`)
     let invoice = data
@@ -270,7 +358,7 @@ invoicesRouter.post('/invoices', authRequired, requirePermission('invoice.create
     if (notifyApprovers) {
       await audit('NotifyApprovers', 'Invoice', invoice.id, `Invoice ${invoice.invoice_no} submitted for approval`)
     }
-    res.status(201).json({ invoice, autoApproved, po, notifyApprovers })
+    res.status(201).json({ invoice: { ...invoice, services: services ?? legacyServiceRows(invoice) }, autoApproved, po, notifyApprovers })
   } catch (err) {
     next(err)
   }
@@ -287,20 +375,69 @@ invoicesRouter.put('/invoices/:id', authRequired, requirePermission('invoice.upd
       res.status(404).json({ error: 'Invoice not found' })
       return
     }
+    const { data: existingServiceRows } = await supabase
+      .from('invoice_services')
+      .select('*')
+      .eq('invoice_id', req.params.id)
+      .order('line_no')
     assertEditable(existing.status, master)
     const rowVersion = Number(body.row_version)
     if (!Number.isInteger(rowVersion) || rowVersion < 1) {
       throw new HttpError(428, 'row_version is required; reload the invoice and try again')
     }
     const { row_version: _rowVersion, masterAccess: _masterAccess, vendor_id: _vendorId, ...rawFields } = body
-    const fields = normalizeInvoiceFields(rawFields, { partial: true })
+    const requestedContract = String(rawFields.contract_id ?? existing.contract_id ?? '')
+    const currentServices = sortInvoiceServices(existingServiceRows)
+    const currentRaw = currentServices.length ? currentServices : legacyServiceRows(existing as Record<string, unknown>)
+    const hasServicePayload = Array.isArray(rawFields.services) && rawFields.services.length > 0
+    let servicePayload: NormalizedInvoiceService[] | null = null
+    if (hasServicePayload) {
+      servicePayload = await normalizeInvoiceServices(requestedContract, rawFields.services, hasMasterAccess(req))
+    } else if (requestedContract !== (existing.contract_id ?? '')) {
+      servicePayload = await normalizeInvoiceServices(requestedContract, currentRaw, hasMasterAccess(req))
+    }
+    const fields = normalizeInvoiceFields(
+      servicePayload ? { ...rawFields, ...serviceSnapshot(servicePayload) } : rawFields,
+      { partial: true },
+    )
+    if (fields.invoice_date !== undefined && !fields.invoice_date) {
+      throw new HttpError(400, 'Invoice date is required')
+    }
+    if (fields.contract_id !== undefined && !fields.contract_id) {
+      throw new HttpError(400, 'Contract is required')
+    }
     await enforceInvoiceSettings(fields, String(req.params.id))
+    if (currentServices.length && !servicePayload) {
+      const summaryFields = [
+        't1', 't2', 't3', 'product_id', 'product', 'location', 'tanker_name', 'trips',
+        'cost_element', 'service_from', 'service_to', 'amount',
+      ]
+      const changed = summaryFields.filter(
+        (field) =>
+          fields[field] !== undefined &&
+          String(fields[field] ?? '') !== String((existing as Record<string, unknown>)[field] ?? ''),
+      )
+      if (changed.length) {
+        throw new HttpError(
+          400,
+          'This invoice has service lines; update the service lines instead of the invoice summary fields',
+        )
+      }
+    }
     if (
       fields.contract_id !== undefined &&
       fields.contract_id !== existing.contract_id &&
       !master
     ) {
       throw new HttpError(403, 'Changing the contract requires Master Access')
+    }
+    const contractChanged = fields.contract_id !== undefined && fields.contract_id !== existing.contract_id
+    if (fields.amount !== undefined || contractChanged) {
+      const nextContractId = String(
+        (fields.contract_id !== undefined ? fields.contract_id : existing.contract_id) ?? '',
+      )
+      const nextAmount = fields.amount !== undefined ? Number(fields.amount) : Number(existing.amount)
+      await enforceContractBalance(nextContractId, nextAmount, String(req.params.id))
     }
     const key = actorKey(req as { user?: AuthUser })
     const locked = master
@@ -322,12 +459,22 @@ invoicesRouter.put('/invoices/:id', authRequired, requirePermission('invoice.upd
       return
     }
     const amountChanged = fields.amount !== undefined && Number(fields.amount) !== Number(existing.amount)
-    const contractChanged = fields.contract_id !== undefined && fields.contract_id !== existing.contract_id
-    const needsReapproval = amountChanged || contractChanged
+    const serviceWindowChanged =
+      (fields.service_from !== undefined &&
+        String(fields.service_from ?? '') !== String(existing.service_from ?? '')) ||
+      (fields.service_to !== undefined && String(fields.service_to ?? '') !== String(existing.service_to ?? ''))
+    const servicesChanged = Boolean(
+      servicePayload &&
+        JSON.stringify(servicePayload.map(serviceComparable)) !== JSON.stringify(currentRaw.map(serviceComparable)),
+    )
+    const needsReapproval = amountChanged || contractChanged || serviceWindowChanged || servicesChanged
     if (needsReapproval) {
       const { data: pos } = await supabase.from('po_versions').select('id').eq('invoice_id', req.params.id).limit(1)
       if ((pos ?? []).length) {
-        throw new HttpError(409, 'Cannot change amount or contract after a payment order has been generated')
+        throw new HttpError(
+          409,
+          'Cannot change amount, contract, or service period after a payment order has been generated',
+        )
       }
     }
     const { data, error } = await supabase
@@ -358,8 +505,14 @@ invoicesRouter.put('/invoices/:id', authRequired, requirePermission('invoice.upd
       res.status(409).json({ error: 'Invoice changed since it was loaded; reload and try again' })
       return
     }
+    if (servicePayload) await replaceInvoiceServices(supabase, data.id, servicePayload)
     await audit('Update', 'Invoice', data.id, `Invoice ${data.invoice_no} updated`)
-    res.json({ invoice: data })
+    res.json({
+      invoice: {
+        ...data,
+        services: servicePayload ?? (currentServices.length ? currentServices : legacyServiceRows(data)),
+      },
+    })
   } catch (err) {
     next(err)
   }
@@ -423,6 +576,7 @@ async function createPo(
     .eq('id', invoiceId)
     .maybeSingle()
   const amount = invoiceApprovedAmount(invoice)
+  if (amount <= 0) return { po: null, created: false, error: 'Invoice has no approved amount to pay' }
   const { data: po, error } = await supabase
     .from('po_versions')
     .insert({
@@ -443,7 +597,7 @@ async function createPo(
     amount,
     remarks: 'Payment order generated; awaiting finance approval',
   })
-  if (histError) console.error('[po_history]', histError.message)
+  if (histError) logDbError('[po_history]', histError)
   await audit('GeneratePO', 'PaymentOrder', po.id, `PO ${serial} generated for invoice ${invoiceId}`)
   return { po, created: true }
 }
@@ -478,13 +632,21 @@ invoicesRouter.post('/invoices/bulk-approve', authRequired, requirePermission('i
         res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
         return
       }
-      const second = await secondApprovalRequired(inv.status, Number(inv.amount) || 0)
+      try {
+        await enforceContractBalance(String(inv.contract_id ?? ''), invoiceApprovedAmount(inv), String(inv.id))
+      } catch {
+        failed.push(id)
+        continue
+      }
+      const second = await secondApprovalRequired(inv.status, invoiceApprovedAmount(inv))
+      const approvedSnapshot = Number(inv.approved_amount) > 0 ? inv.approved_amount : null
       if (second && !inv.first_approved_by) {
         const { data: firstRows, error } = await supabase
           .from('invoices')
           .update({
             first_approved_by: user?.email ?? null,
             first_approved_at: now,
+            approved_amount: approvedSnapshot,
             row_version: (Number(inv.row_version) || 1) + 1,
             updated_at: now,
             updated_by: user?.email,
@@ -510,6 +672,7 @@ invoicesRouter.post('/invoices/bulk-approve', authRequired, requirePermission('i
           status: 'Approved',
           approved_by: user?.email,
           approved_date: now,
+          approved_amount: approvedSnapshot,
           ...(second ? { second_approved_by: user?.email ?? null, second_approved_at: now } : {}),
           row_version: (Number(inv.row_version) || 1) + 1,
           updated_at: now,
@@ -573,6 +736,7 @@ invoicesRouter.post('/invoices/bulk-reject', authRequired, requirePermission('in
           status: 'Rejected',
           approved_by: user?.email,
           approved_date: now,
+          approved_amount: null,
           first_approved_by: null,
           first_approved_at: null,
           second_approved_by: null,
@@ -616,7 +780,9 @@ invoicesRouter.post('/invoices/:id/approve', authRequired, requirePermission('in
     }
     const invoiceAmount = Number(existing.amount) || 0
     const approved = parseApprovedAmount(approvedAmount, invoiceAmount)
-    const effectiveAmount = approved ?? invoiceAmount
+    const effectiveAmount = approved ?? invoiceApprovedAmount(existing)
+    const previousApproved = Number(existing.approved_amount) > 0 ? existing.approved_amount : null
+    await enforceContractBalance(String(existing.contract_id ?? ''), effectiveAmount, existing.id)
     const second = await secondApprovalRequired(existing.status, effectiveAmount)
     const now = new Date().toISOString()
     const remarksValue = remarks !== undefined ? String(remarks).trim() || null : existing.remarks
@@ -628,7 +794,7 @@ invoicesRouter.post('/invoices/:id/approve', authRequired, requirePermission('in
         .update({
           first_approved_by: user?.email ?? null,
           first_approved_at: now,
-          approved_amount: approved ?? existing.approved_amount ?? null,
+          approved_amount: approved ?? previousApproved,
           remarks: remarksValue,
           row_version: rowVersion + 1,
           updated_at: now,
@@ -658,7 +824,7 @@ invoicesRouter.post('/invoices/:id/approve', authRequired, requirePermission('in
         status: 'Approved',
         approved_by: user?.email,
         approved_date: now,
-        approved_amount: approved ?? (second ? existing.approved_amount : null),
+        approved_amount: approved ?? previousApproved,
         remarks: remarksValue,
         ...(second ? { second_approved_by: user?.email ?? null, second_approved_at: now } : {}),
         row_version: rowVersion + 1,
@@ -720,6 +886,7 @@ invoicesRouter.post('/invoices/:id/reject', authRequired, requirePermission('inv
         status: 'Rejected',
         approved_by: user?.email,
         approved_date: now,
+        approved_amount: null,
         first_approved_by: null,
         first_approved_at: null,
         second_approved_by: null,

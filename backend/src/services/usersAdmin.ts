@@ -78,7 +78,15 @@ function assertCanGrantPermissions(actor: ActorContext | undefined, permissionId
 }
 
 function throwDb(error: { message?: string } | null, fallback: string): never {
-  throw new HttpError(400, mapDbError(error?.message || fallback))
+  throw new HttpError(400, mapDbError(error?.message || '', fallback))
+}
+
+function mapAuthError(message: string | undefined, fallback: string): string {
+  const text = message ?? ''
+  if (/already registered|already exists/i.test(text)) return 'A login account with this email already exists.'
+  if (/password/i.test(text)) return 'Password does not meet the requirements.'
+  if (/invalid.*email|email.*invalid/i.test(text)) return 'Enter a valid email address.'
+  return fallback
 }
 
 async function activeAdminCount(): Promise<number> {
@@ -191,7 +199,7 @@ export async function createDirectoryUser(
     ...(status === 'inactive' ? { ban_duration: '876000h' } : {}),
   })
   if (authError || !created.user) {
-    throw new HttpError(400, authError?.message || 'Failed to create login account')
+    throw new HttpError(400, mapAuthError(authError?.message, 'Failed to create login account'))
   }
   const authId = created.user.id
 
@@ -258,7 +266,7 @@ export async function updateDirectoryUser(
       user_metadata: { full_name: fullName, username },
     })
     if (authError || !created.user) {
-      throw new HttpError(400, authError?.message || 'Failed to create login account')
+      throw new HttpError(400, mapAuthError(authError?.message, 'Failed to create login account'))
     }
     authId = created.user.id
   } else if (authId) {
@@ -269,7 +277,7 @@ export async function updateDirectoryUser(
     else if (current.status === 'inactive' && status === 'active') patch.ban_duration = 'none'
     if (Object.keys(patch).length) {
       const { error } = await supabase.auth.admin.updateUserById(authId, patch)
-      if (error) throw new HttpError(400, error.message)
+      if (error) throw new HttpError(400, mapAuthError(error.message, 'Failed to update login account'))
     }
     if (status === 'inactive') {
       await supabase.auth.admin.signOut(authId, 'global').catch(() => undefined)
@@ -314,7 +322,7 @@ export async function deleteDirectoryUser(id: string, actor: ActorContext): Prom
 
   if (current.auth_id) {
     const { error: authError } = await supabase.auth.admin.deleteUser(current.auth_id)
-    if (authError) throw new HttpError(400, authError.message)
+    if (authError) throw new HttpError(400, mapAuthError(authError.message, 'Failed to delete login account'))
   }
   await audit('UserDelete', 'User', id, `Deleted user ${current.username}`, actor.email)
 }

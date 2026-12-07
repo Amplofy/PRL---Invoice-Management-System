@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import { useAuth, isAdmin, hasAnyPermission } from '../lib/auth'
+import { CURRENT_YEAR } from '../lib/format'
 
 interface NavEntry {
   to: string
@@ -126,7 +127,7 @@ export default function Sidebar() {
         <div className="text-[0.7rem] font-medium text-[var(--text-muted)]">
           Built by <span className="font-semibold text-[var(--text-dim)]">Abdul Moiz</span>
         </div>
-        <div className="mt-0.5 text-[0.65rem] text-[var(--text-muted)]">© {new Date().getFullYear()} PRL</div>
+        <div className="mt-0.5 text-[0.65rem] text-[var(--text-muted)]">© {CURRENT_YEAR} PRL</div>
       </div>
     </aside>
   )

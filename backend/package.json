@@ -16,12 +16,13 @@
     "cors": "2.8.6",
     "csv-parse": "7.0.2",
     "dotenv": "17.4.2",
+    "exceljs": "^4.4.0",
     "express": "5.2.1",
     "jsonwebtoken": "9.0.3",
+    "jszip": "^3.10.2",
     "multer": "^2.5.0",
     "pdf-parse": "2.4.5",
-    "resend": "6.20.0",
-    "xlsx": "0.18.5"
+    "resend": "6.20.0"
   },
   "devDependencies": {
     "@types/cors": "2.8.19",
@@ -35,5 +36,8 @@
   "keywords": [],
   "author": "Abdul Moiz",
   "license": "UNLICENSED",
-  "private": true
+  "private": true,
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
 }

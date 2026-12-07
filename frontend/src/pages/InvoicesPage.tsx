@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, Fragment } from 'react'
-import { Plus, Trash2, CheckCircle2, XCircle, FileOutput, Pencil, FileCheck2, Lock, AlertTriangle, Languages, Banknote, Clock, Layers } from 'lucide-react'
+import { Plus, Trash2, CheckCircle2, XCircle, FileOutput, FileCheck2, Lock, AlertTriangle, Languages, Banknote, Clock, Layers } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api'
 import { calendarDateAtNoon, todayCalendarYmd } from '../lib/calendarDate'
 import { formatMoney, formatDate, formatAmountWords, formatServicePeriod } from '../lib/format'
-import { catalogLocations, contractUtilization, contractStatusLabel, isSelectableContract, isSignedOff, matrixForContract, nextSerialNo, validateInvoice, type ContractLite, type ServiceMatrixRow, type UtilizationInvoice, type SerialInvoiceLike } from '../lib/invoice'
+import { contractUtilization, contractStatusLabel, emptyInvoiceServiceDraft, invoiceServiceDrafts, isSelectableContract, isSignedOff, matrixForContract, nextSerialNo, serviceDraftPayload, serviceDraftTotal, validateInvoice, type ContractLite, type InvoiceServiceDraft, type InvoiceServiceLike, type ServiceMatrixRow, type UtilizationInvoice, type SerialInvoiceLike } from '../lib/invoice'
 import { useToast } from '../components/ui/Toast'
 import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
@@ -17,7 +17,7 @@ import SelectMenu from '../components/ui/SelectMenu'
 import EmptyState from '../components/ui/EmptyState'
 import DataToolbar from '../components/ui/DataToolbar'
 import ColumnsButton from '../components/ui/ColumnsButton'
-import ServiceSelects from '../components/ui/ServiceSelects'
+import InvoiceServiceLines from '../components/ui/InvoiceServiceLines'
 import LockedAutoField from '../components/ui/LockedAutoField'
 import ContractSummaryPanel from '../components/ui/ContractSummaryPanel'
 import InvoiceVendorField from '../components/ui/InvoiceVendorField'
@@ -25,8 +25,8 @@ import ValidationSummary from '../components/ui/ValidationSummary'
 import { emitAppEvent } from '../lib/notify'
 import { sortRows, dateSortValue, type SortDirection } from '../lib/export'
 import { downloadTableWorkbook } from '../lib/analysisWorkbook'
-import { useAuth, canApproveInvoice, canCreateInvoice, canDeleteInvoice, canGeneratePo, canRejectInvoice, canUpdateInvoice } from '../lib/auth'
-import { useColumnVisibility } from '../lib/columns'
+import { useAuth, canApproveInvoice, canCreateInvoice, canDeleteInvoice, canGeneratePo, canRejectInvoice } from '../lib/auth'
+import { useColumnVisibility, prioritiesFrom, type ColumnPriority } from '../lib/columns'
 import { applyFilters, newFilterId, type FilterColumnDef, type FilterLogic, type FilterState } from '../lib/filters'
 import { groupRows } from '../lib/grouping'
 import AdvancedFilter from '../components/ui/AdvancedFilter'
@@ -65,6 +65,8 @@ interface Invoice {
   t1: string | null
   t2: string | null
   t3: string | null
+  product_id?: string | null
+  product?: string | null
   location?: string | null
   tanker_name: string | null
   trips: number | null
@@ -78,6 +80,7 @@ interface Invoice {
   status: string
   remarks: string | null
   approved_by: string | null
+  services?: InvoiceServiceLike[] | null
   contracts: ContractRef | ContractRef[] | null
 }
 interface Contract {
@@ -89,37 +92,39 @@ interface Contract {
 
 const STATUSES = ['all', 'Pending', 'Approved', 'Paid', 'Rejected']
 
-const INVOICE_COLUMN_DEFS = [
-  { key: 'invoice_no', label: 'Invoice No' },
-  { key: 'serial', label: 'Serial' },
-  { key: 'date', label: 'Date' },
-  { key: 'processing_date', label: 'Processing Date' },
-  { key: 'vendor', label: 'Vendor' },
-  { key: 'contract', label: 'Contract' },
-  { key: 'item', label: 'Item' },
-  { key: 't1', label: 'Type' },
-  { key: 't2', label: 'Service' },
-  { key: 't3', label: 'Detail' },
-  { key: 'location', label: 'Location' },
-  { key: 'tanker', label: 'Tanker' },
-  { key: 'trips', label: 'Trips' },
-  { key: 'cost_element', label: 'Cost Element' },
-  { key: 'budget_fy', label: 'Budget FY' },
-  { key: 'service_period', label: 'Service Period' },
-  { key: 'amount', label: 'Amount' },
-  { key: 'status', label: 'Status' },
-  { key: 'remarks', label: 'Remarks' },
+const INVOICE_COLUMN_DEFS: Array<{ key: string; label: string; priority: ColumnPriority }> = [
+  { key: 'invoice_no', label: 'Invoice No', priority: 1 },
+  { key: 'serial', label: 'Serial', priority: 4 },
+  { key: 'date', label: 'Date', priority: 1 },
+  { key: 'processing_date', label: 'Processing Date', priority: 5 },
+  { key: 'vendor', label: 'Vendor', priority: 1 },
+  { key: 'contract', label: 'Contract', priority: 2 },
+  { key: 'item', label: 'Item', priority: 5 },
+  { key: 't1', label: 'Type', priority: 3 },
+  { key: 't2', label: 'Service', priority: 3 },
+  { key: 't3', label: 'Detail', priority: 5 },
+  { key: 'product', label: 'Product', priority: 4 },
+  { key: 'location', label: 'Location', priority: 4 },
+  { key: 'tanker', label: 'Tanker', priority: 5 },
+  { key: 'trips', label: 'Trips', priority: 5 },
+  { key: 'cost_element', label: 'Cost Element', priority: 5 },
+  { key: 'budget_fy', label: 'Budget FY', priority: 4 },
+  { key: 'service_period', label: 'Service Period', priority: 5 },
+  { key: 'amount', label: 'Amount', priority: 1 },
+  { key: 'status', label: 'Status', priority: 1 },
+  { key: 'remarks', label: 'Remarks', priority: 5 },
 ]
 
-const INVOICE_DEFAULT_COLUMNS = ['invoice_no', 'serial', 'date', 'vendor', 'contract', 't1', 't2', 't3', 'location', 'amount', 'status']
+const INVOICE_DEFAULT_COLUMNS = ['invoice_no', 'date', 'vendor', 'contract', 'amount', 'status']
 
 export default function InvoicesPage() {
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [contracts, setContracts] = useState<Contract[]>([])
   const col = useColumnVisibility(
-    'prl-eoms-cols-invoices-v4',
+    'prl-eoms-cols-invoices-v5',
     INVOICE_COLUMN_DEFS.map((c) => c.key),
     INVOICE_DEFAULT_COLUMNS,
+    prioritiesFrom(INVOICE_COLUMN_DEFS),
   )
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -149,7 +154,6 @@ export default function InvoicesPage() {
   const toast = useToast()
   const { user } = useAuth()
   const canCreate = canCreateInvoice(user)
-  const canUpdate = canUpdateInvoice(user)
   const canDelete = canDeleteInvoice(user)
   const canApprove = canApproveInvoice(user)
   const canReject = canRejectInvoice(user)
@@ -335,6 +339,7 @@ export default function InvoicesPage() {
       { key: 't1', label: 'Type', type: 'select', options: [...new Set(invoices.map((i) => i.t1).filter(Boolean) as string[])].sort().map((v) => ({ value: v, label: v })) },
       { key: 't2', label: 'Service', type: 'select', options: [...new Set(invoices.map((i) => i.t2).filter(Boolean) as string[])].sort().map((v) => ({ value: v, label: v })) },
       { key: 't3', label: 'Detail', type: 'select', options: [...new Set(invoices.map((i) => i.t3).filter(Boolean) as string[])].sort().map((v) => ({ value: v, label: v })) },
+      { key: 'product', label: 'Product', type: 'select', options: [...new Set(invoices.map((i) => i.product).filter(Boolean) as string[])].sort().map((v) => ({ value: v, label: v })) },
       { key: 'location', label: 'Location', type: 'select', options: [...new Set(invoices.map((i) => i.location).filter(Boolean) as string[])].sort().map((v) => ({ value: v, label: v })) },
       { key: 'budget_fy', label: 'Budget FY', type: 'select', options: fyChoices.map((y) => ({ value: y, label: y })) },
       { key: 'quarter', label: 'Quarter', type: 'select', options: ['Q1', 'Q2', 'Q3', 'Q4'].map((q) => ({ value: q, label: q })) },
@@ -365,7 +370,7 @@ export default function InvoicesPage() {
     const q = search.toLowerCase()
     const searched = q
       ? invoices.filter((i) =>
-          `${i.invoice_no ?? ''} ${i.serial_no ?? ''} ${vendorOf(i)} ${contractNoOf(i)} ${i.item_no ?? ''} ${i.t1 ?? ''} ${i.t2 ?? ''} ${i.t3 ?? ''} ${i.location ?? ''}`
+          `${i.invoice_no ?? ''} ${i.serial_no ?? ''} ${vendorOf(i)} ${contractNoOf(i)} ${i.item_no ?? ''} ${i.t1 ?? ''} ${i.t2 ?? ''} ${i.t3 ?? ''} ${i.product ?? ''} ${i.location ?? ''}`
             .toLowerCase()
             .includes(q),
         )
@@ -527,6 +532,7 @@ export default function InvoicesPage() {
     { key: 't1', label: 'Type' },
     { key: 't2', label: 'Service' },
     { key: 't3', label: 'Detail' },
+    { key: 'product', label: 'Product' },
     { key: 'location', label: 'Location' },
     { key: 'item_no', label: 'Item' },
     { key: 'cost_element', label: 'Cost Element' },
@@ -565,6 +571,7 @@ export default function InvoicesPage() {
       t1: 'Type',
       t2: 'Service',
       t3: 'Detail',
+      product: 'Product',
       location: 'Location',
       item_no: 'Item',
       cost_element: 'Cost element',
@@ -598,6 +605,7 @@ export default function InvoicesPage() {
           { key: 'Type', header: 'Type', width: 16 },
           { key: 'Service', header: 'Service', width: 18 },
           { key: 'Detail', header: 'Detail', width: 18 },
+          { key: 'Product', header: 'Product', width: 20 },
           { key: 'Location', header: 'Location', width: 16 },
           { key: 'Item', header: 'Item', width: 12 },
           { key: 'Tanker', header: 'Tanker', width: 14 },
@@ -628,6 +636,7 @@ export default function InvoicesPage() {
             Type: i.t1 ?? '',
             Service: i.t2 ?? '',
             Detail: i.t3 ?? '',
+            Product: i.product ?? '',
             Location: i.location ?? '',
             Item: i.item_no ?? '',
             Tanker: i.tanker_name ?? '',
@@ -744,16 +753,17 @@ export default function InvoicesPage() {
       >
         <ColumnsButton
           columns={INVOICE_COLUMN_DEFS}
-          isVisible={col.show}
+          isVisible={col.selected}
           onToggle={col.toggle}
           onReset={col.reset}
           hiddenCount={col.hiddenCount}
+          autoHiddenCount={col.autoHiddenCount}
         />
         <GroupByPicker options={GROUP_BY_INVOICE} value={groupKey} onChange={setGroupKey} />
       </DataToolbar>
 
       <GlassCard className="overflow-hidden">
-        <ColumnResizeProvider storageKey="prl-eoms-colw-invoices">
+        <ColumnResizeProvider storageKey="prl-eoms-colw-invoices-v2">
         <div className={`table-scroll${col.hasExtra ? ' has-extra' : ''}`}>
           <table className="data-table">
             <thead>
@@ -781,6 +791,7 @@ export default function InvoicesPage() {
                 {col.show('t1') && <SortableTh label="Type" columnKey="t1" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('t2') && <SortableTh label="Service" columnKey="t2" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('t3') && <SortableTh label="Detail" columnKey="t3" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
+                {col.show('product') && <SortableTh label="Product" columnKey="product" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('location') && <SortableTh label="Location" columnKey="location" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('tanker') && <HeaderTh columnKey="tanker">Tanker</HeaderTh>}
                 {col.show('trips') && <SortableTh label="Trips" columnKey="trips" sortKey={sortBy} direction={sortDir} onSort={onSort} preferDesc align="right" />}
@@ -790,7 +801,7 @@ export default function InvoicesPage() {
                 {col.show('amount') && <SortableTh label="Amount" columnKey="amount" sortKey={sortBy} direction={sortDir} onSort={onSort} preferDesc align="right" />}
                 {col.show('status') && <SortableTh label="Status" columnKey="status" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('remarks') && <HeaderTh columnKey="remarks">Remarks</HeaderTh>}
-                <HeaderTh columnKey="actions" align="right">Actions</HeaderTh>
+                <HeaderTh columnKey="actions" align="right" className="action-cell">Actions</HeaderTh>
               </tr>
             </thead>
             <tbody>
@@ -837,6 +848,7 @@ export default function InvoicesPage() {
                   {col.show('t1') && <td className="text-xs">{inv.t1 ?? '—'}</td>}
                   {col.show('t2') && <td className="text-xs">{inv.t2 ?? '—'}</td>}
                   {col.show('t3') && <td className="text-xs">{inv.t3 ?? '—'}</td>}
+                  {col.show('product') && <td className="text-xs">{inv.product ?? '—'}</td>}
                   {col.show('location') && <td className="text-xs">{inv.location ?? '—'}</td>}
                   {col.show('tanker') && <td className="text-xs">{inv.tanker_name ?? '—'}</td>}
                   {col.show('trips') && <td className="text-right text-xs">{inv.trips ?? '—'}</td>}
@@ -859,13 +871,8 @@ export default function InvoicesPage() {
                       {inv.remarks ?? '—'}
                     </td>
                   )}
-                  <td>
+                  <td className="action-cell">
                     <div className="flex items-center justify-end gap-1.5">
-                      {canUpdate && (
-                        <button className="btn btn-ghost btn-sm" title="Edit" onClick={() => setEditing(inv)}>
-                          <Pencil size={14} />
-                        </button>
-                      )}
                       {inv.status === 'Pending' && (
                         <>
                           {canApprove && (
@@ -1139,6 +1146,8 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
     t1: '',
     t2: '',
     t3: '',
+    product_id: '',
+    product: '',
     location: '',
     tanker_name: '',
     trips: '',
@@ -1150,6 +1159,7 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
     remarks: '',
     vendor_id: '',
   }))
+  const [services, setServicesState] = useState<InvoiceServiceDraft[]>([emptyInvoiceServiceDraft()])
   const [saving, setSaving] = useState(false)
   const { guardWrite } = useFyLock()
   const { unlocked: masterOn } = useMasterAccess()
@@ -1172,41 +1182,64 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
     setShowErrors(false)
     setEntryDate(todayCalendarYmd())
     setSerialOverride(invoice?.serial_no ?? null)
+    const initialServices = invoice ? invoiceServiceDrafts(invoice) : [emptyInvoiceServiceDraft()]
+    const primary = initialServices[0] ?? emptyInvoiceServiceDraft()
+    setServicesState(initialServices)
     setForm({
       serial_no: invoice?.serial_no ?? '',
       invoice_no: invoice?.invoice_no ?? '',
       invoice_date: (invoice?.invoice_date ?? '').slice(0, 10),
       contract_id: invoice?.contract_id ?? '',
-      t1: invoice?.t1 ?? '',
-      t2: invoice?.t2 ?? '',
-      t3: invoice?.t3 ?? '',
-      location: invoice?.location ?? '',
-      tanker_name: invoice?.tanker_name ?? '',
-      trips: invoice?.trips?.toString() ?? '',
+      t1: primary.t1,
+      t2: primary.t2,
+      t3: primary.t3,
+      product_id: primary.product_id,
+      product: primary.product,
+      location: primary.location,
+      tanker_name: primary.tanker_name,
+      trips: primary.trips,
       item_no: invoice?.item_no ?? '',
-      cost_element: invoice?.cost_element ?? '',
-      service_from: (invoice?.service_from ?? '').slice(0, 10),
-      service_to: (invoice?.service_to ?? '').slice(0, 10),
-      amount: invoice?.amount?.toString() ?? '',
+      cost_element: primary.cost_element,
+      service_from: primary.service_from,
+      service_to: primary.service_to,
+      amount: serviceDraftTotal(initialServices) > 0 ? String(serviceDraftTotal(initialServices)) : '',
       remarks: invoice?.remarks ?? '',
       vendor_id: '',
     })
     Promise.all([
       apiGet<{ serviceMatrix: ServiceMatrixRow[] }>('/api/service-matrix'),
-      apiGet<{ invoices: UtilizationInvoice[] }>(
-        invoice?.contract_id
-          ? invoiceListPath({ contract: invoice.contract_id })
-          : invoiceListPath(),
-      ),
+      apiGet<{ invoices: UtilizationInvoice[] }>(invoiceListPath()),
       apiGet<{ contracts: ContractFull[] }>('/api/contracts'),
       apiGet<{ settings: Array<{ key: string; value: string }> }>('/api/settings'),
       apiGet<{ vendors: Array<{ id: string; name: string }> }>('/api/vendors'),
+      invoice?.id ? apiGet<{ invoice: Invoice }>(`/api/invoices/${invoice.id}`).catch(() => null) : Promise.resolve(null),
     ])
-      .then(([m, i, c, s, v]) => {
+      .then(([m, i, c, s, v, detail]) => {
         setMatrix(m.serviceMatrix)
         setAllInvoices(i.invoices)
         setFullContracts(c.contracts)
         setVendors(v.vendors)
+        if (detail?.invoice) {
+          const rows = invoiceServiceDrafts(detail.invoice)
+          const first = rows[0] ?? emptyInvoiceServiceDraft()
+          const total = serviceDraftTotal(rows)
+          setServicesState(rows)
+          setForm((f) => ({
+            ...f,
+            t1: first.t1,
+            t2: first.t2,
+            t3: first.t3,
+            product_id: first.product_id,
+            product: first.product,
+            location: first.location,
+            tanker_name: first.tanker_name,
+            trips: first.trips,
+            cost_element: first.cost_element,
+            service_from: first.service_from,
+            service_to: first.service_to,
+            amount: total > 0 ? String(total) : '',
+          }))
+        }
         const contractVendorId =
           c.contracts.find((row) => row.id === (invoice?.contract_id ?? ''))?.vendor_id ?? ''
         setForm((f) => ({ ...f, vendor_id: f.vendor_id || contractVendorId }))
@@ -1235,7 +1268,7 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
         : null,
     [allInvoices, selectedContract, invoice?.id],
   )
-  const draftAmount = Number(form.amount) || 0
+  const draftAmount = serviceDraftTotal(services)
   const issues = useMemo(
     () =>
       validateInvoice(form, {
@@ -1247,8 +1280,9 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
         maxInvoiceAmount,
         futureDateAllowed,
         relaxContractWindow: masterOn,
+        services,
       }),
-    [form, matrix, fullContracts, allInvoices, invoice?.id, duplicateCheck, maxInvoiceAmount, futureDateAllowed, masterOn],
+    [form, matrix, fullContracts, allInvoices, invoice?.id, duplicateCheck, maxInvoiceAmount, futureDateAllowed, masterOn, services],
   )
   const issueMap = useMemo(() => {
     const map: Record<string, string> = {}
@@ -1299,6 +1333,8 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
         t1: form.t1 || null,
         t2: form.t2 || null,
         t3: form.t3 || null,
+        product_id: form.product_id || null,
+        product: form.product || null,
         location: form.location || null,
         tanker_name: form.tanker_name || null,
         trips: form.trips ? Number(form.trips) : null,
@@ -1306,7 +1342,8 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
         cost_element: form.cost_element || null,
         service_from: form.service_from || null,
         service_to: form.service_to || null,
-        amount: Number(form.amount) || 0,
+        amount: draftAmount,
+        services: services.map(serviceDraftPayload),
         remarks: form.remarks || null,
         ...(invoice ? { row_version: invoice.row_version ?? 1 } : {}),
         ...(masterOn ? { masterAccess: true } : {}),
@@ -1359,30 +1396,26 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
     }
   }
 
-  const serviceValue = {
-    t1: form.t1 ?? '',
-    t2: form.t2 ?? '',
-    t3: form.t3 ?? '',
-    location: form.location ?? '',
-    tanker_name: form.tanker_name ?? '',
-    trips: form.trips ?? '',
-    cost_element: form.cost_element ?? '',
-    service_from: form.service_from ?? '',
-    service_to: form.service_to ?? '',
+  const changeServices = (rows: InvoiceServiceDraft[]) => {
+    setServicesState(rows)
+    const first = rows[0] ?? emptyInvoiceServiceDraft()
+    const total = serviceDraftTotal(rows)
+    setForm((f) => ({
+      ...f,
+      t1: first.t1,
+      t2: first.t2,
+      t3: first.t3,
+      product_id: first.product_id,
+      product: first.product,
+      location: first.location,
+      tanker_name: first.tanker_name,
+      trips: first.trips,
+      cost_element: first.cost_element,
+      service_from: first.service_from,
+      service_to: first.service_to,
+      amount: total > 0 ? String(total) : '',
+    }))
   }
-  const patchService = (patch: Partial<typeof serviceValue>) =>
-    setForm((f) => {
-      const next = { ...f, ...patch }
-      const row = matrix.find(
-        (m) => m.t1 === next.t1 && (m.t2 ?? '') === next.t2 && (m.t3 ?? '') === next.t3,
-      )
-      if (row) next.cost_element = row.cost_element ?? ''
-      const locs = catalogLocations(row)
-      if (!locs.some((l) => l.toLowerCase() === (next.location ?? '').trim().toLowerCase())) {
-        next.location = locs.length === 1 ? locs[0]! : ''
-      }
-      return next
-    })
 
   return (
     <Modal
@@ -1461,16 +1494,22 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
                       }))}
                     onChange={(contract_id) => {
                       const next = fullContracts.find((c) => c.id === contract_id)
+                      setServicesState([emptyInvoiceServiceDraft()])
                       setForm((f) => ({
                         ...f,
                         contract_id,
                         t1: '',
                         t2: '',
                         t3: '',
+                        product_id: '',
+                        product: '',
                         location: '',
                         tanker_name: '',
                         trips: '',
                         cost_element: '',
+                        service_from: '',
+                        service_to: '',
+                        amount: '',
                         vendor_id: next?.vendor_id ?? '',
                       }))
                     }}
@@ -1525,42 +1564,25 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
 
           <div className="glass p-5">
             <div className="section-title">Service Details</div>
-            <ServiceSelects
+            <InvoiceServiceLines
+              services={services}
               matrix={matrixForContract(matrix, selectedContract)}
               contractId={form.contract_id}
-              value={serviceValue}
-              onChange={patchService}
+              onChange={changeServices}
               issues={showErrors ? issueMap : {}}
             />
 
+            {showErrors && issueMap.amount && (
+              <div className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-xs font-medium text-[var(--danger)]">
+                {issueMap.amount}
+              </div>
+            )}
+
             <div className="my-4 border-t border-dashed border-[var(--border)]" />
 
-            <div className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <Field
-                  label="Amount (Rs)"
-                  required
-                  error={showErrors ? issueMap.amount : undefined}
-                  hint={draftAmount > 0 ? formatAmountWords(draftAmount) : undefined}
-                >
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    className={`input ${showErrors && issueMap.amount ? 'invalid' : ''}`}
-                    value={form.amount}
-                    onChange={set('amount')}
-                    placeholder="0.00"
-                  />
-                </Field>
-              </div>
-
-              <div className="sm:col-span-2">
-                <Field label="Remarks">
-                  <textarea className="input min-h-14" rows={2} value={form.remarks} onChange={set('remarks')} />
-                </Field>
-              </div>
-            </div>
+            <Field label="Remarks">
+              <textarea className="input min-h-14" rows={2} value={form.remarks} onChange={set('remarks')} />
+            </Field>
           </div>
         </div>
 
@@ -1577,7 +1599,7 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
             <ul className="space-y-2.5 text-xs leading-relaxed">
               <li className="flex items-start gap-2 text-[var(--text-dim)]">
                 <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-[var(--accent-3)]" />
-                Duplicate invoice numbers are rejected per contract
+                Duplicate invoice numbers are rejected system-wide
               </li>
               <li className="flex items-start gap-2 text-[var(--text-dim)]">
                 <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-[var(--accent-3)]" />

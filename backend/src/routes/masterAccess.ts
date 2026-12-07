@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { getAnonSupabase } from '../config/supabase.js'
 import { authRequired, isAdminRole } from '../middleware/auth.js'
 import { HttpError } from '../middleware/error.js'
+import { rateLimit } from '../middleware/rateLimit.js'
 import { audit } from '../services/auditService.js'
 import { issueMasterAccess } from '../services/masterAccess.js'
 import { lockoutMessage, lockoutStatus, recordLoginFailure, recordLoginSuccess } from '../services/loginLockout.js'
@@ -9,14 +10,16 @@ import type { AuthUser } from '../types/index.js'
 
 export const masterAccessRouter = Router()
 
-masterAccessRouter.post('/master-access/unlock', authRequired, async (req, res, next) => {
+masterAccessRouter.post('/master-access/unlock', authRequired, rateLimit({ windowMs: 15 * 60_000, max: 10, keyPrefix: 'master-unlock' }), async (req, res, next) => {
   try {
+    res.setHeader('Cache-Control', 'no-store')
     const user = (req as { user?: AuthUser }).user
     if (!user || !isAdminRole(user.role)) {
       throw new HttpError(403, 'Master access is restricted to administrators')
     }
     const password = String(req.body?.password ?? '')
     if (!password) throw new HttpError(400, 'Password is required')
+    if (password.length > 1024) throw new HttpError(400, 'Password is too long')
     if (!user.email) throw new HttpError(400, 'The signed-in account has no email address')
 
     const status = lockoutStatus(user.email)

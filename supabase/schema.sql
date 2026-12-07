@@ -84,6 +84,21 @@ create table if not exists public.vendor_emails (
 );
 
 -- -------------------------------------------------------------
+-- Products
+-- -------------------------------------------------------------
+create table if not exists public.products (
+  id          uuid primary key default gen_random_uuid(),
+  code        text not null unique,
+  name        text not null unique,
+  category    text not null default 'General',
+  unit        text not null default '',
+  description text not null default '',
+  status      text not null default 'Active' check (status in ('Active','Inactive')),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+-- -------------------------------------------------------------
 -- Contracts
 -- -------------------------------------------------------------
 create table if not exists public.contracts (
@@ -107,6 +122,7 @@ create table if not exists public.service_matrix (
   t1              text not null,
   t2              text not null,
   t3              text not null,
+  product_id      uuid references public.products(id) on delete restrict,
   cost_element    text not null,
   tanker_required boolean not null default false,
   trips           boolean not null default false,
@@ -117,6 +133,7 @@ create table if not exists public.contract_services (
   id                 uuid primary key default gen_random_uuid(),
   contract_id        uuid not null references public.contracts(id) on delete cascade,
   service_matrix_id  uuid not null references public.service_matrix(id) on delete restrict,
+  product_id         uuid references public.products(id) on delete restrict,
   t1                 text not null,
   t2                 text,
   t3                 text,
@@ -145,6 +162,8 @@ create table if not exists public.invoices (
   t1              text,
   t2              text,
   t3              text,
+  product_id      uuid references public.products(id) on delete restrict,
+  product         text,
   location        text,
   tanker_name     text,
   trips           integer,
@@ -170,11 +189,38 @@ create table if not exists public.invoices (
 );
 
 -- -------------------------------------------------------------
+-- Invoice service lines (multi-service invoices)
+-- -------------------------------------------------------------
+create table if not exists public.invoice_services (
+  id           uuid primary key default gen_random_uuid(),
+  invoice_id   uuid not null references public.invoices(id) on delete cascade,
+  line_no      integer not null default 1,
+  t1           text not null,
+  t2           text,
+  t3           text,
+  product_id   uuid references public.products(id) on delete restrict,
+  product      text,
+  location     text,
+  tanker_name  text,
+  trips        integer,
+  cost_element text,
+  service_from date,
+  service_to   date,
+  amount       numeric(18,2) not null default 0 check (amount >= 0),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  unique (invoice_id, line_no)
+);
+
+create index if not exists idx_invoice_services_invoice
+  on public.invoice_services (invoice_id, line_no);
+
+-- -------------------------------------------------------------
 -- Payment Order versions
 -- -------------------------------------------------------------
 create table if not exists public.po_versions (
   id           uuid primary key default gen_random_uuid(),
-  invoice_id   uuid not null references public.invoices(id) on delete cascade,
+  invoice_id   uuid not null unique references public.invoices(id) on delete cascade,
   serial_no    text not null,
   generated_at timestamptz not null default now(),
   generated_by text,
@@ -278,6 +324,46 @@ create index if not exists import_batches_status_idx
 grant all on public.import_batches to service_role;
 
 -- -------------------------------------------------------------
+-- Secure import library (folders + validated file metadata)
+-- File bytes live in the private import-files Storage bucket.
+-- -------------------------------------------------------------
+create table if not exists public.import_folders (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null check (char_length(name) between 1 and 80),
+  parent_id   uuid references public.import_folders(id) on delete restrict,
+  path        text not null unique,
+  created_by  uuid references auth.users(id) on delete set null,
+  created_at  timestamptz not null default now()
+);
+
+create unique index if not exists import_folders_parent_name_uidx
+  on public.import_folders (coalesce(parent_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(name));
+
+create table if not exists public.import_files (
+  id              uuid primary key default gen_random_uuid(),
+  folder_id       uuid references public.import_folders(id) on delete restrict,
+  name            text not null,
+  original_name   text not null,
+  import_type     text not null default 'other' check (import_type in ('invoices','contracts','vendors','other')),
+  format          text not null check (format in ('csv','xlsx','pdf')),
+  mime_type       text not null,
+  size_bytes      bigint not null check (size_bytes > 0 and size_bytes <= 20971520),
+  checksum_sha256 text not null check (checksum_sha256 ~ '^[a-f0-9]{64}$'),
+  row_count       integer not null default 0 check (row_count >= 0),
+  column_count    integer not null default 0 check (column_count >= 0),
+  status          text not null default 'validated' check (status in ('validated')),
+  validation      jsonb not null default '{}'::jsonb,
+  storage_path    text not null unique,
+  uploaded_by     uuid references auth.users(id) on delete set null,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists import_files_folder_idx on public.import_files (folder_id, created_at desc);
+create index if not exists import_files_checksum_idx on public.import_files (checksum_sha256);
+grant all on public.import_folders to service_role;
+grant all on public.import_files to service_role;
+
+-- -------------------------------------------------------------
 -- Comparisons
 -- -------------------------------------------------------------
 create table if not exists public.comparisons (
@@ -342,10 +428,22 @@ create index if not exists idx_invoices_status on public.invoices(status);
 create index if not exists idx_vendors_name on public.vendors(name);
 create index if not exists idx_vendor_emails_vendor on public.vendor_emails(vendor_id);
 create unique index if not exists idx_vendor_emails_one_primary on public.vendor_emails(vendor_id) where is_primary;
+create index if not exists idx_products_name on public.products(name);
+create unique index if not exists idx_products_name_lower on public.products (lower(name));
+create index if not exists idx_products_status on public.products(status);
+create index if not exists idx_service_matrix_product on public.service_matrix(product_id);
+create index if not exists idx_contract_services_product on public.contract_services(product_id);
+create index if not exists idx_invoices_product on public.invoices(product_id);
 create index if not exists idx_contracts_vendor on public.contracts(vendor_id);
 create index if not exists idx_contract_services_contract on public.contract_services(contract_id);
 create index if not exists idx_comparison_results_cmp on public.comparison_results(comparison_id);
 create index if not exists idx_audit_timestamp on public.audit_log(timestamp);
+create index if not exists idx_invoices_invoice_date on public.invoices(invoice_date desc);
+create index if not exists idx_invoices_service_from on public.invoices(service_from desc);
+create index if not exists idx_invoices_updated_at on public.invoices(updated_at desc);
+create index if not exists idx_contracts_status_end on public.contracts(status, end_date);
+create index if not exists idx_audit_action_timestamp on public.audit_log(action, timestamp desc);
+create index if not exists idx_audit_entity on public.audit_log(entity_type, entity_id);
 create index if not exists idx_po_versions_invoice on public.po_versions(invoice_id);
 create index if not exists idx_po_versions_status on public.po_versions(status);
 create index if not exists idx_po_history_po on public.po_history(po_id);

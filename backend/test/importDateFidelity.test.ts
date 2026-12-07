@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import * as XLSX from 'xlsx'
+import ExcelJS from 'exceljs'
 import { readWorkbook } from '../../frontend/src/lib/importParser.ts'
 import { normalizeDate } from '../../frontend/src/lib/importMapping.ts'
 import { parseImportDate, dateToCalendarYmd } from '../src/services/calendarDate.js'
@@ -17,16 +17,16 @@ function fakeFile(buffer: Buffer, name = 'book.xlsx'): File {
  * date number format) so SheetJS converts them back to Date objects on read.
  * 46204 = 2026-07-01, 46174 = 2026-06-01.
  */
-function workbookWithDateCells(): Buffer {
-  const ws = XLSX.utils.aoa_to_sheet([
-    ['Invoice', 'Invoice Date', 'Services Month', 'Amount', 'Contract ID', 'Approval'],
-    ['AT-523', '', '', 28750, 'C-1', 'Approved'],
-  ])
-  ws['B2'] = { t: 'n', v: 46204, z: 'dd/mm/yyyy' }
-  ws['C2'] = { t: 'n', v: 46174, z: 'mmmm-yy' }
-  const wb = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1')
-  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer
+async function workbookWithDateCells(): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('Sheet1')
+  ws.addRow(['Invoice', 'Invoice Date', 'Services Month', 'Amount', 'Contract ID', 'Approval'])
+  ws.addRow(['AT-523', '', '', 28750, 'C-1', 'Approved'])
+  ws.getCell('B2').value = new Date(Date.UTC(2026, 6, 1))
+  ws.getCell('B2').numFmt = 'dd/mm/yyyy'
+  ws.getCell('C2').value = new Date(Date.UTC(2026, 5, 1))
+  ws.getCell('C2').numFmt = 'mmmm-yy'
+  return Buffer.from(await wb.xlsx.writeBuffer())
 }
 
 const DATE_TEXT_CASES: Array<[unknown, string, string | undefined]> = [
@@ -91,8 +91,8 @@ describe('imported dates are never altered', () => {
   })
 
   describe('server Excel reader', () => {
-    it('emits date cells the importer resolves to the written day', () => {
-      const rows = parseExcel(workbookWithDateCells())
+    it('emits date cells the importer resolves to the written day', async () => {
+      const rows = await parseExcel(await workbookWithDateCells())
       assert.equal(rows.length, 1)
       assert.equal(parseImportDate(rows[0]?.['Invoice Date']), '2026-07-01')
       assert.equal(parseImportDate(rows[0]?.['Services Month']), '2026-06-01')
@@ -101,7 +101,7 @@ describe('imported dates are never altered', () => {
 
   describe('browser Excel reader', () => {
     it('keeps the written day for date cells', async () => {
-      const parsed = await readWorkbook(fakeFile(workbookWithDateCells()))
+      const parsed = await readWorkbook(fakeFile(await workbookWithDateCells()))
       const matrix = parsed.sheets[0]!.matrix
       const header = matrix[0] as unknown[]
       const dateCol = header.indexOf('Invoice Date')

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Upload, FileSpreadsheet, FileText, AlertTriangle, CheckCircle2, ArrowLeft, ArrowRight,
-  Table2, Wand2, EyeOff, Copy, History, Clock, ShieldCheck, XCircle,
+  Table2, Wand2, EyeOff, Copy, History, Clock, ShieldCheck, XCircle, RefreshCw, Sparkles, Layers,
 } from 'lucide-react'
 import { apiPost, apiGet } from '../lib/api'
 import { useToast } from '../components/ui/Toast'
@@ -9,6 +9,8 @@ import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
 import Button from '../components/ui/Button'
 import MappingTable from '../components/ui/MappingTable'
+import ImportLibrary from '../components/import/ImportLibrary'
+import { getImportFileLink, uploadImportFile, type ImportLibraryFile } from '../lib/importLibrary'
 import { Select } from '../components/ui/Field'
 import { useAuth, isAdmin } from '../lib/auth'
 import {
@@ -18,24 +20,21 @@ import {
   IMPORT_SCHEMAS, autoMap, applyMapping, loadTemplate, saveTemplate, norm,
   signatureOf, type ImportType, type MappingState,
 } from '../lib/importMapping'
+import {
+  IMPORT_TARGETS, detectImport, detectTypeForColumns, type ImportCandidate, type SheetDetection,
+} from '../lib/importDetect'
 
 type Step = 1 | 2 | 3 | 4 | 5
 
 const STEPS: Array<{ id: Step; label: string }> = [
   { id: 1, label: 'Upload' },
-  { id: 2, label: 'Sheets' },
+  { id: 2, label: 'Detect' },
   { id: 3, label: 'Map' },
   { id: 4, label: 'Review' },
   { id: 5, label: 'Confirm' },
 ]
 
-const TYPES: Array<{ id: ImportType; label: string; hint: string }> = [
-  { id: 'invoices', label: 'Invoices', hint: 'Invoice numbers, dates, amounts, contract refs' },
-  { id: 'contracts', label: 'Contracts', hint: 'Contract numbers, vendors, values, windows' },
-  { id: 'vendors', label: 'Vendors', hint: 'Vendor names and emails' },
-]
-
-const ACCEPT = '.csv,.xlsx,.xls'
+const ACCEPT = '.csv,.xlsx'
 
 interface CanonicalRow {
   index: number
@@ -51,6 +50,9 @@ export default function ImportPage() {
   const [step, setStep] = useState<Step>(1)
   const [dragOver, setDragOver] = useState(false)
   const [parsing, setParsing] = useState(false)
+  const [saveToLibrary, setSaveToLibrary] = useState(true)
+  const [libraryFolderId, setLibraryFolderId] = useState('')
+  const [libraryRefresh, setLibraryRefresh] = useState(0)
   const [wb, setWb] = useState<ParsedWorkbook | null>(null)
   const [fileName, setFileName] = useState('')
   const [sheetIdx, setSheetIdx] = useState(0)
@@ -61,6 +63,8 @@ export default function ImportPage() {
   const [templateNote, setTemplateNote] = useState<string | null>(null)
   const [canonical, setCanonical] = useState<CanonicalRow[]>([])
   const [showInvalidOnly, setShowInvalidOnly] = useState(false)
+  const [showOnlyUnmapped, setShowOnlyUnmapped] = useState(false)
+  const [sheetMatches, setSheetMatches] = useState<SheetDetection[]>([])
   const [confirming, setConfirming] = useState(false)
   const [importResult, setImportResult] = useState<{
     status: 'approved' | 'pending'
@@ -131,53 +135,73 @@ export default function ImportPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [admin])
 
-  const aliasSet = useMemo(() => {
-    const s = new Set<string>()
-    for (const el of schema) for (const a of el.aliases) s.add(norm(a))
-    return s
-  }, [schema])
+  const aliasesForType = (target: ImportType) => {
+    const set = new Set<string>()
+    for (const el of IMPORT_SCHEMAS[target]) for (const a of el.aliases) set.add(norm(a))
+    return set
+  }
 
-  const initMapping = (wbk: ParsedWorkbook, idx: number) => {
+  const initMapping = (
+    wbk: ParsedWorkbook,
+    idx: number,
+    targetType: ImportType = type,
+    candidate?: ImportCandidate,
+  ) => {
     const sheet = wbk.sheets[idx]
     if (!sheet || sheet.matrix.length === 0) {
       toast.error('Empty sheet', 'No readable rows found in the selected sheet.')
       return
     }
-    const hr = detectHeaderRow(sheet.matrix, aliasSet)
+    const targetSchema = IMPORT_SCHEMAS[targetType]
+    const hr = candidate?.headerRow ?? detectHeaderRow(sheet.matrix, aliasesForType(targetType))
     const cols = buildColumns(sheet.matrix, hr, sheet.hiddenCols)
+    setType(targetType)
     setSheetIdx(idx)
     setHeaderRowIdx(hr)
     setColumns(cols)
     setRows(dataRows(sheet.matrix, hr))
+    setShowOnlyUnmapped(false)
     const sig = signatureOf(cols)
-    const tpl = loadTemplate(type, sig)
+    const tpl = loadTemplate(targetType, sig)
     if (tpl) {
       setMapping(tpl)
-      setTemplateNote(`Applied your saved mapping template for this layout.`)
+      setTemplateNote('Applied the saved mapping template for this exact layout.')
     } else {
-      setMapping(autoMap(cols, schema))
-      setTemplateNote(null)
+      setMapping(candidate?.mapping ?? autoMap(cols, targetSchema))
+      setTemplateNote(candidate ? `Auto-mapped from the detected ${candidate.label.toLowerCase()} layout.` : null)
     }
     setStep(3)
   }
 
-  const upload = async (file: File) => {
+  const upload = async (file: File, saveCopy = true) => {
     setParsing(true)
     setImportResult(null)
     setWb(null)
     setFileName(file.name)
     try {
       const parsed = await readWorkbook(file)
+      const detection = detectImport(parsed)
+      if (saveCopy && saveToLibrary) {
+        try {
+          const saved = await uploadImportFile(file, libraryFolderId || null, detection.best?.type ?? type)
+          setLibraryRefresh((value) => value + 1)
+          toast.success('Validated copy saved', `${saved.validation.rowCount.toLocaleString()} rows · ${saved.file.name}`)
+        } catch (e) {
+          toast.error('File blocked by security checks', (e as Error).message)
+          return
+        }
+      }
       setWb(parsed)
+      setSheetMatches(detection.sheets)
       const usable = parsed.sheets.filter((s) => s.matrix.length > 0)
       if (usable.length === 0) {
         toast.error('Nothing to import', 'The workbook contains no readable rows.')
         return
       }
-      if (parsed.sheets.length > 1) {
+      if (usable.length > 1) {
         setStep(2)
       } else {
-        initMapping(parsed, 0)
+        initMapping(parsed, detection.sheetIndex, detection.best?.type ?? type, detection.best ?? undefined)
       }
     } catch (e) {
       toast.error('Could not read file', (e as Error).message)
@@ -191,6 +215,18 @@ export default function ImportPage() {
     if (f) upload(f)
   }
 
+  const useLibraryFile = async (file: ImportLibraryFile) => {
+    try {
+      const url = await getImportFileLink(file.id)
+      const response = await fetch(url)
+      if (!response.ok) throw new Error('The stored file could not be downloaded.')
+      const blob = await response.blob()
+      await upload(new File([blob], file.name, { type: file.mime_type }), false)
+    } catch (e) {
+      toast.error('Could not open stored file', (e as Error).message)
+    }
+  }
+
   const changeHeaderRow = (newIdx: number) => {
     if (!wb) return
     const sheet = wb.sheets[sheetIdx]
@@ -202,8 +238,49 @@ export default function ImportPage() {
     setTemplateNote(null)
   }
 
-  const requiredMissing = schema.filter((el) => el.required && !mapping[el.key]?.columnKey)
+  const changeSheet = (nextIdx: number) => {
+    if (!wb || nextIdx === sheetIdx) return
+    const candidate = sheetMatches[nextIdx]?.candidates.find((item) => item.type === type)
+    initMapping(wb, nextIdx, type, candidate)
+  }
 
+  const changeType = (next: ImportType) => {
+    if (next === type) return
+    const nextSchema = IMPORT_SCHEMAS[next]
+    const tpl = loadTemplate(next, signatureOf(columns))
+    setType(next)
+    setMapping(tpl ?? autoMap(columns, nextSchema))
+    setTemplateNote(tpl ? 'Applied the saved mapping template for this exact layout.' : null)
+    setShowOnlyUnmapped(false)
+  }
+
+  const redetect = () => {
+    if (!wb) return
+    const detection = detectImport(wb)
+    if (!detection.best) {
+      toast.error('No target detected', 'Choose a target manually and map the required fields.')
+      return
+    }
+    initMapping(wb, detection.sheetIndex, detection.best.type, detection.best)
+    toast.success('Layout re-detected', `${detection.best.label} · ${detection.best.score}% match`)
+  }
+
+  const clearMapping = () => {
+    const next: MappingState = {}
+    for (const el of schema) next[el.key] = { columnKey: null, confidence: 'high' }
+    setMapping(next)
+    setTemplateNote(null)
+  }
+
+  const requiredMissing = schema.filter((el) => el.required && !mapping[el.key]?.columnKey)
+  const mappedCount = schema.filter((el) => mapping[el.key]?.columnKey).length
+  const coveragePct = schema.length === 0 ? 0 : Math.round((mappedCount / schema.length) * 100)
+  const usedColumnKeys = new Set<string>()
+  for (const entry of Object.values(mapping)) {
+    if (entry.columnKey) usedColumnKeys.add(entry.columnKey)
+  }
+  const unusedColumns = columns.filter((column) => !usedColumnKeys.has(column.key))
+  const typeScores = useMemo(() => detectTypeForColumns(columns), [columns])
   const buildCanonical = () => {
     const mapped = applyMapping(rows, columns, schema, mapping)
     const seenInvoice = new Set<string>()
@@ -301,6 +378,8 @@ export default function ImportPage() {
     setImportResult(null)
     setTemplateNote(null)
     setShowInvalidOnly(false)
+    setShowOnlyUnmapped(false)
+    setSheetMatches([])
   }
 
   const validCount = canonical.filter((r) => r.errors.length === 0).length
@@ -315,14 +394,15 @@ export default function ImportPage() {
     <div className="space-y-5">
       <PageHeader
         title="Data Import"
-        description="Upload your spreadsheet, map its columns to EOMS fields, review and commit."
+        description="Drop any spreadsheet. EOMS detects the target, sheet and columns, then lets you override every choice before review."
         actions={
           <div className="flex items-center gap-1.5">
             {STEPS.map((s, i) => (
               <span key={s.id} className="flex items-center gap-1.5">
                 {i > 0 && <span className="h-px w-4 bg-[var(--border)]" />}
                 <span
-                  className="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-bold"
+                  data-active={step >= s.id}
+                  className="step-pill flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-bold"
                   style={{
                     background: step >= s.id ? 'var(--gradient-primary)' : 'var(--surface)',
                     color: step >= s.id ? '#fff' : 'var(--text-muted)',
@@ -339,7 +419,7 @@ export default function ImportPage() {
       />
 
       {step === 1 && (
-        <div className="space-y-5">
+        <div className="pop-in space-y-5">
           {admin && batches.length > 0 && (
             <GlassCard className="p-5">
               <div className="section-title">
@@ -408,27 +488,32 @@ export default function ImportPage() {
           )}
 
           <GlassCard className="p-5">
-            <div className="section-title">1 · Choose import type</div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {TYPES.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setType(t.id)}
-                  className={`rounded-xl border p-4 text-left transition ${
-                    type === t.id
-                      ? 'border-[var(--accent)] bg-[var(--surface-hover)]'
-                      : 'border-[var(--border)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  <div className="text-sm font-bold">{t.label}</div>
-                  <div className="mt-1 text-xs text-[var(--text-muted)]">{t.hint}</div>
-                </button>
+            <div className="section-title">
+              <Sparkles size={15} className="mr-1.5 inline text-[var(--accent)]" />
+              Dynamic import
+            </div>
+            <p className="mt-1 max-w-3xl text-xs text-[var(--text-muted)]">
+              Drop any CSV or XLSX file. EOMS inspects the headers and sample values, then selects the
+              target, worksheet, header row and field mapping automatically. You can override any of those
+              choices before review.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {IMPORT_TARGETS.map((target) => (
+                <span key={target.id} className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs">
+                  <Layers size={12} className="text-[var(--accent)]" />
+                  <b>{target.label}</b>
+                  <span className="text-[var(--text-muted)]">{target.hint}</span>
+                </span>
               ))}
             </div>
           </GlassCard>
 
           <GlassCard className="p-5">
-            <div className="section-title">2 · Upload file</div>
+            <ImportLibrary importType={type} onUseFile={useLibraryFile} onTargetChange={setLibraryFolderId} refreshKey={libraryRefresh} />
+          </GlassCard>
+
+          <GlassCard className="p-5">
+            <div className="section-title">Upload file</div>
             <div
               onClick={() => fileRef.current?.click()}
               onDragOver={(e) => {
@@ -452,7 +537,7 @@ export default function ImportPage() {
                 {parsing ? 'Reading workbook…' : 'Drag & drop your file here'}
               </div>
               <div className="text-xs text-[var(--text-muted)]">
-                or click to browse · CSV, XLSX, XLS · any column layout, we map it
+                or click to browse · CSV or XLSX · target and columns detected automatically
               </div>
               <Button variant="ghost" size="sm">
                 <FileSpreadsheet size={15} /> Choose file
@@ -465,47 +550,112 @@ export default function ImportPage() {
                 onChange={(e) => onFiles(e.target.files)}
               />
             </div>
+            <label className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
+              <input
+                type="checkbox"
+                checked={saveToLibrary}
+                onChange={(event) => setSaveToLibrary(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <b>Save a validated copy in the import library</b>
+                <span className="block text-[var(--text-muted)]">Uses the folder selected in the secure library above. Rejected files are never stored.</span>
+              </span>
+            </label>
           </GlassCard>
         </div>
       )}
 
       {step === 2 && wb && (
-        <GlassCard className="p-5">
+        <GlassCard className="pop-in p-5">
           <div className="section-title">
             <Table2 size={15} className="mr-1.5 inline text-[var(--accent)]" />
             Select worksheet · {fileName}
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {wb.sheets.map((s, i) => (
-              <button
-                key={s.name}
-                disabled={s.matrix.length === 0}
-                onClick={() => initMapping(wb, i)}
-                className="rounded-xl border border-[var(--border)] p-4 text-left transition hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <div className="text-sm font-bold">{s.name}</div>
-                <div className="mt-1 text-xs text-[var(--text-muted)]">
-                  {s.matrix.length} rows{s.hiddenCols.length > 0 ? ` · ${s.hiddenCols.length} hidden cols` : ''}
-                </div>
-              </button>
-            ))}
+            {wb.sheets.map((s, i) => {
+              const match = sheetMatches[i]
+              const best = match?.best
+              const recommended = (best?.score ?? 0) >= 60
+              return (
+                <button
+                  key={s.name}
+                  disabled={s.matrix.length === 0}
+                  onClick={() => initMapping(wb, i, best?.type ?? type, best ?? undefined)}
+                  className={`rounded-xl border p-4 text-left transition hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
+                    recommended ? 'border-[var(--accent)]' : 'border-[var(--border)]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-bold">{s.name}</span>
+                    {best && <span className="badge badge-info">{best.label} · {best.score}%</span>}
+                  </div>
+                  <div className="mt-1 text-xs text-[var(--text-muted)]">
+                    {s.matrix.length} rows{s.hiddenCols.length > 0 ? ` · ${s.hiddenCols.length} hidden cols` : ''}
+                    {best ? ` · header row ${best.headerRow + 1}` : ''}
+                  </div>
+                  {recommended && (
+                    <div className="mt-2 inline-flex items-center gap-1 text-[0.68rem] font-semibold text-[var(--accent)]">
+                      <Sparkles size={11} /> Recommended target
+                    </div>
+                  )}
+                </button>
+              )
+            })}
           </div>
         </GlassCard>
       )}
 
       {step === 3 && (
-        <GlassCard className="p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="section-title">
-              <Wand2 size={15} className="mr-1.5 inline text-[var(--accent)]" />
-              Map columns · {fileName}
+        <GlassCard className="pop-in p-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="section-title">
+                <Wand2 size={15} className="mr-1.5 inline text-[var(--accent)]" />
+                Map columns · {fileName}
+              </div>
+              <div className="mt-1 text-xs text-[var(--text-muted)]">
+                Auto-detected {IMPORT_TARGETS.find((target) => target.id === type)?.label.toLowerCase()} layout with{' '}
+                {coveragePct}% field coverage. Override anything below.
+              </div>
             </div>
-            <div className="flex items-center gap-2.5 text-xs text-[var(--text-muted)]">
-              <span>{rows.length} data rows</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+              <label className="flex items-center gap-1.5">
+                Target
+                <Select
+                  aria-label="Import target"
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-xs"
+                  value={type}
+                  onChange={(e) => changeType(e.target.value as ImportType)}
+                >
+                  {IMPORT_TARGETS.map((target) => (
+                    <option key={target.id} value={target.id}>{target.label}</option>
+                  ))}
+                </Select>
+              </label>
+              {wb && wb.sheets.length > 1 && (
+                <>
+                  <span>·</span>
+                  <label className="flex items-center gap-1.5">
+                    Sheet
+                    <Select
+                      aria-label="Worksheet"
+                      className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-xs"
+                      value={String(sheetIdx)}
+                      onChange={(e) => changeSheet(Number(e.target.value))}
+                    >
+                      {wb.sheets.map((sheet, index) => (
+                        <option key={sheet.name} value={index}>{sheet.name}</option>
+                      ))}
+                    </Select>
+                  </label>
+                </>
+              )}
               <span>·</span>
               <label className="flex items-center gap-1.5">
                 Header row
                 <Select
+                  aria-label="Header row"
                   className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-xs"
                   value={String(headerRowIdx)}
                   onChange={(e) => changeHeaderRow(Number(e.target.value))}
@@ -517,13 +667,29 @@ export default function ImportPage() {
                   ))}
                 </Select>
               </label>
+              <Button variant="ghost" size="sm" onClick={redetect}>
+                <RefreshCw size={13} /> Re-detect
+              </Button>
             </div>
+          </div>
+
+          <div className="mb-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
+            {[
+              { label: 'Worksheet', value: wb?.sheets[sheetIdx]?.name ?? '—' },
+              { label: 'Rows', value: rows.length.toLocaleString() },
+              { label: 'Fields mapped', value: `${mappedCount} / ${schema.length} · ${coveragePct}%` },
+              { label: 'Unused source columns', value: String(unusedColumns.length) },
+            ].map((item) => (
+              <div key={item.label} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+                <div className="text-[0.65rem] uppercase tracking-wide text-[var(--text-muted)]">{item.label}</div>
+                <div className="mt-0.5 truncate text-sm font-bold" title={item.value}>{item.value}</div>
+              </div>
+            ))}
           </div>
 
           {templateNote && (
             <div className="mb-4 flex items-center gap-2 rounded-xl border border-[rgba(124,58,237,0.3)] bg-[rgba(124,58,237,0.08)] px-4 py-2.5 text-xs font-semibold text-[var(--text)]">
-              <History size={14} className="text-[var(--accent)]" /> {templateNote} Adjust below if needed — continuing will
-              update the template.
+              <History size={14} className="text-[var(--accent)]" /> {templateNote} Adjust below if needed — continuing saves this mapping for the exact layout.
             </div>
           )}
 
@@ -538,8 +704,45 @@ export default function ImportPage() {
             </div>
           )}
 
+          {unusedColumns.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
+              <EyeOff size={13} /> Source columns not imported:{' '}
+              {unusedColumns.map((column) => (
+                <span key={column.key} className="rounded-md bg-[var(--bg)] px-1.5 py-0.5 font-semibold" title={column.samples.map(String).join(' · ')}>
+                  {column.header}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setMapping(autoMap(columns, schema))}>
+                <Wand2 size={13} /> Auto-map
+              </Button>
+              <Button variant="ghost" size="sm" onClick={clearMapping}>
+                <XCircle size={13} /> Clear
+              </Button>
+              <Button
+                variant={showOnlyUnmapped ? 'primary' : 'ghost'}
+                size="sm"
+                onClick={() => setShowOnlyUnmapped((value) => !value)}
+              >
+                <EyeOff size={13} /> Unmapped only ({schema.length - mappedCount})
+              </Button>
+            </div>
+            <span className="text-xs text-[var(--text-muted)]">
+              {typeScores.find((candidate) => candidate.type === type)?.score ?? 0}% layout match
+            </span>
+          </div>
+
+          {showOnlyUnmapped && schema.length - mappedCount === 0 ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-6 text-center text-sm text-[var(--text-muted)]">
+              Every field is mapped. Clear the filter to review the full mapping.
+            </div>
+          ) : (
           <MappingTable
-            schema={schema}
+            schema={showOnlyUnmapped ? schema.filter((el) => !mapping[el.key]?.columnKey) : schema}
             columns={columns}
             mapping={mapping}
             detectedRow={headerRowIdx}
@@ -547,6 +750,7 @@ export default function ImportPage() {
               setMapping((prev) => ({ ...prev, [elKey]: { columnKey: colKey, confidence: 'manual' } }))
             }
           />
+          )}
 
           {requiredMissing.length > 0 && (
             <div className="mt-4 flex items-center gap-2 rounded-xl border border-[rgba(239,68,68,0.3)] bg-[rgba(239,68,68,0.08)] px-4 py-2.5 text-xs font-semibold text-[var(--err)]">
@@ -567,14 +771,14 @@ export default function ImportPage() {
       )}
 
       {step === 4 && (
-        <GlassCard className="overflow-hidden">
+        <GlassCard className="pop-in overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
             <div className="flex items-center gap-3">
               <FileText size={20} className="text-[var(--accent)]" />
               <div>
                 <div className="text-sm font-bold">{fileName}</div>
                 <div className="text-xs text-[var(--text-muted)]">
-                  {canonical.length} rows · {validCount} valid · {canonical.length - validCount} with issues
+                  {IMPORT_TARGETS.find((target) => target.id === type)?.label} · {canonical.length} rows · {validCount} valid · {canonical.length - validCount} with issues
                 </div>
               </div>
             </div>

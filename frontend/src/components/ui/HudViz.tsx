@@ -35,13 +35,11 @@ export function HudRing({
   const r0 = 52
   const r1 = 78
   const gap = total > 0 ? 5 : 0
-  let cursor = -90
+  const spans = slices.map((slice) => (total > 0 ? (Math.max(0, slice.value) / total) * 360 : 0))
   const parts = slices.map((slice, index) => {
-    const span = total > 0 ? (Math.max(0, slice.value) / total) * 360 : 0
-    const a0 = cursor + gap / 2
-    const a1 = cursor + span - gap / 2
-    cursor += span
-    return { ...slice, index, a0, a1, span }
+    const start = -90 + spans.slice(0, index).reduce((sum, span) => sum + span, 0)
+    const span = spans[index]
+    return { ...slice, index, a0: start + gap / 2, a1: start + span - gap / 2, span }
   })
 
   return (

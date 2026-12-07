@@ -31,9 +31,16 @@ export function errorHandler(
   res: Response,
   _next: NextFunction
 ): void {
-  const e = err as { status?: number; message?: string }
-  const status = e.status && e.status >= 400 && e.status <= 599 ? e.status : 500
+  const e = err as { status?: number; code?: string; message?: string }
+  let status = e.status && e.status >= 400 && e.status <= 599 ? e.status : 500
+  let message = status >= 500 ? 'Internal server error' : e.message || 'Request failed'
+  if (e.code === 'LIMIT_FILE_SIZE') {
+    status = 413
+    message = 'File is too large. Maximum upload size is 20 MB.'
+  } else if (e.code === 'LIMIT_FILE_COUNT' || e.code === 'LIMIT_UNEXPECTED_FILE') {
+    status = 400
+    message = 'Upload exactly one file.'
+  }
   if (status >= 500) console.error('[error]', err)
-  const message = status >= 500 ? 'Internal server error' : e.message || 'Request failed'
   res.status(status).json({ error: message })
 }

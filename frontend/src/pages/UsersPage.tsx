@@ -19,7 +19,7 @@ import AdvancedFilter from '../components/ui/AdvancedFilter'
 import SummaryCards from '../components/ui/SummaryCards'
 import { sortRows, type SortDirection } from '../lib/export'
 import { downloadTableWorkbook } from '../lib/analysisWorkbook'
-import { useColumnVisibility } from '../lib/columns'
+import { useColumnVisibility, prioritiesFrom, type ColumnPriority } from '../lib/columns'
 import { applyFilters, type FilterColumnDef, type FilterLogic, type FilterState } from '../lib/filters'
 import SortableTh from '../components/ui/SortableTh'
 
@@ -49,14 +49,14 @@ interface Permission {
   category: string | null
 }
 
-const USER_COLUMN_DEFS = [
-  { key: 'username', label: 'Username' },
-  { key: 'full_name', label: 'Full Name' },
-  { key: 'email', label: 'Email' },
-  { key: 'role', label: 'Role' },
-  { key: 'status', label: 'Status' },
-  { key: 'login', label: 'Sign-in' },
-  { key: 'last_login', label: 'Last login' },
+const USER_COLUMN_DEFS: Array<{ key: string; label: string; priority: ColumnPriority }> = [
+  { key: 'username', label: 'Username', priority: 1 },
+  { key: 'full_name', label: 'Full Name', priority: 1 },
+  { key: 'email', label: 'Email', priority: 2 },
+  { key: 'role', label: 'Role', priority: 1 },
+  { key: 'status', label: 'Status', priority: 1 },
+  { key: 'login', label: 'Sign-in', priority: 2 },
+  { key: 'last_login', label: 'Last login', priority: 4 },
 ]
 
 const USER_DEFAULT_COLUMNS = ['username', 'full_name', 'email', 'role', 'status', 'login']
@@ -103,9 +103,10 @@ export default function UsersPage() {
   const [roles, setRoles] = useState<Role[]>([])
   const [permissions, setPermissions] = useState<Permission[]>([])
   const col = useColumnVisibility(
-    'prl-eoms-cols-users',
+    'prl-eoms-cols-users-v2',
     USER_COLUMN_DEFS.map((c) => c.key),
     USER_DEFAULT_COLUMNS,
+    prioritiesFrom(USER_COLUMN_DEFS),
   )
   const [editing, setEditing] = useState<User | null>(null)
   const [creating, setCreating] = useState(false)
@@ -337,10 +338,11 @@ export default function UsersPage() {
           >
             <ColumnsButton
               columns={USER_COLUMN_DEFS}
-              isVisible={col.show}
+              isVisible={col.selected}
               onToggle={col.toggle}
               onReset={col.reset}
               hiddenCount={col.hiddenCount}
+              autoHiddenCount={col.autoHiddenCount}
             />
           </DataToolbar>
           <GlassCard className="overflow-hidden">
@@ -355,7 +357,7 @@ export default function UsersPage() {
                   {col.show('status') && <SortableTh label="Status" columnKey="status" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                   {col.show('login') && <SortableTh label="Sign-in" columnKey="login" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                   {col.show('last_login') && <SortableTh label="Last login" columnKey="last_login" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
-                  <th className="text-right">Actions</th>
+                  <th className="text-right action-cell">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -363,7 +365,14 @@ export default function UsersPage() {
                   const self = isSelfRow(u, me?.id, me?.email)
                   const linked = Boolean(u.can_sign_in || u.auth_id)
                   return (
-                  <tr key={u.id}>
+                  <tr
+                    key={u.id}
+                    className={canManageUsers ? 'row-clickable' : undefined}
+                    tabIndex={canManageUsers ? 0 : undefined}
+                    title={canManageUsers ? 'Open user' : undefined}
+                    onClick={() => { if (canManageUsers) setEditing(u) }}
+                    onKeyDown={(e) => { if (canManageUsers && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setEditing(u) } }}
+                  >
                     {col.show('username') && <td className="font-semibold">{u.username}</td>}
                     {col.show('full_name') && <td>{u.full_name ?? '—'}</td>}
                     {col.show('email') && <td className="text-xs">{u.email ?? '—'}</td>}
@@ -385,15 +394,21 @@ export default function UsersPage() {
                     {col.show('last_login') && (
                       <td className="text-xs text-[var(--text-muted)]">{formatLastLogin(u.last_login)}</td>
                     )}
-                    <td>
+                    <td className="action-cell">
                       <div className="flex items-center justify-end gap-1.5">
-                        <button className="btn btn-ghost btn-sm" onClick={() => setEditing(u)} disabled={!canManageUsers}>
-                          <Pencil size={14} />
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          title="Edit user"
+                          aria-label={`Edit ${u.username}`}
+                          onClick={(e) => { e.stopPropagation(); setEditing(u) }}
+                          disabled={!canManageUsers}
+                        >
+                          <Pencil size={14} className="text-[var(--accent)]" />
                         </button>
                         <button
                           className="btn btn-ghost btn-sm"
                           title={self ? 'You cannot delete your own account' : 'Delete user'}
-                          onClick={() => remove(u)}
+                          onClick={(e) => { e.stopPropagation(); remove(u) }}
                           disabled={!canManageUsers || self}
                         >
                           <Trash2 size={14} className="text-[var(--danger)]" />
@@ -506,7 +521,14 @@ function UserFormModal({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [form, setForm] = useState<Record<string, string>>({})
+  const [form, setForm] = useState<Record<string, string>>({
+    username: '',
+    full_name: '',
+    email: '',
+    role_id: '',
+    status: 'active',
+    password: '',
+  })
   const [saving, setSaving] = useState(false)
   const toast = useToast()
   const { user: me } = useAuth()

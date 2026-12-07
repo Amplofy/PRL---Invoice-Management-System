@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Lock, KeyRound } from 'lucide-react'
 import { apiGet, apiPost } from './api'
+import { useAuth } from './auth'
 import { currentFiscalYear, fiscalOf, isClosedDate, isClosedFiscalYear } from './fiscal'
 import { LOCKED_FY_MESSAGE, normalizeUnlockPassword } from './fyCrypto'
 import Modal from '../components/ui/Modal'
@@ -57,6 +58,7 @@ function firstClosedFy(dates: Array<string | null | undefined>): string | null {
 }
 
 export function FyLockProvider({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth()
   const [status, setStatus] = useState<FyLockStatus>({
     passwordSet: false,
     unlocked: sessionUnlocked(),
@@ -82,8 +84,8 @@ export function FyLockProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    void refreshStatus()
-  }, [refreshStatus])
+    if (!loading && user) void refreshStatus()
+  }, [loading, user, refreshStatus])
 
   useEffect(() => {
     if (pending) void refreshStatus()

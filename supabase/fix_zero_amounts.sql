@@ -30,3 +30,33 @@ where h.po_id = po.id
   and h.action = 'Generated'
   and coalesce(h.amount, 0) = 0
   and po.amount > 0;
+
+-- 4) A cleared PO cannot have released zero; restore the full PO amount.
+update public.po_versions po
+set released_amount = po.amount
+where po.status = 'Cleared'
+  and coalesce(po.released_amount, 0) = 0
+  and po.amount > 0;
+
+-- 5) Align the release history rows with the repaired released amount.
+update public.po_history h
+set amount = po.released_amount
+from public.po_versions po
+where h.po_id = po.id
+  and h.action in ('FinanceApproved', 'PaymentReleased')
+  and coalesce(h.amount, 0) = 0
+  and coalesce(po.released_amount, 0) > 0;
+
+-- 6) A one-line invoice service row inherits the invoice amount when it is zero.
+do $$
+begin
+  if to_regclass('public.invoice_services') is not null then
+    update public.invoice_services s
+    set amount = i.amount
+    from public.invoices i
+    where s.invoice_id = i.id
+      and s.amount = 0
+      and coalesce(i.amount, 0) > 0
+      and (select count(*) from public.invoice_services x where x.invoice_id = i.id) = 1;
+  end if;
+end $$;

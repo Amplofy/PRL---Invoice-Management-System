@@ -10,6 +10,8 @@ export type Env = {
   CORS_ORIGIN: string
   PORT: number
   ALLOW_AUTH_AUTO_PROVISION: boolean
+  UPSTASH_REDIS_REST_URL: string
+  UPSTASH_REDIS_REST_TOKEN: string
 }
 
 function required(name: string): string {
@@ -32,4 +34,6 @@ export const env: Env = {
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
   PORT: Number.isFinite(port) && port > 0 && port < 65536 ? port : 3001,
   ALLOW_AUTH_AUTO_PROVISION: ['1', 'true', 'yes', 'on'].includes(autoProvision),
+  UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL || '',
+  UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN || '',
 }

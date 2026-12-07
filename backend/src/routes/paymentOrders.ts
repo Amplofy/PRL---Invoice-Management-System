@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
+import { logDbError, publicDbError } from '../services/dbErrors.js'
 import { authRequired, requirePermission } from '../middleware/auth.js'
 import { audit } from '../services/auditService.js'
 import { LOCKED_FY_MESSAGE, writeBlockedForPayment } from '../services/fyLock.js'
@@ -25,7 +26,7 @@ import { normalizeInvoiceEmbed } from '../services/embed.js'
 export const paymentOrdersRouter = Router()
 
 const PO_SELECT =
-  '*, invoices(id, invoice_no, invoice_date, processing_date, service_from, service_to, amount, approved_amount, status, cost_element, t1, t2, t3, location, tanker_name, trips, item_no, remarks, contracts(contract_no, vendor_id, vendors(name, email)))'
+  '*, invoices(id, invoice_no, invoice_date, processing_date, service_from, service_to, amount, approved_amount, status, cost_element, t1, t2, t3, product_id, product, location, tanker_name, trips, item_no, remarks, invoice_services(*), contracts(contract_no, vendor_id, vendors(name, email)))'
 
 function actorKey(req: { user?: AuthUser }): string {
   return req.user?.id || req.user?.email || 'anon'
@@ -52,7 +53,7 @@ async function recordHistory(
     amount: row.amount ?? null,
     remarks: row.remarks ?? null,
   })
-  if (error) console.error('[po_history]', error.message)
+  if (error) logDbError('[po_history]', error)
 }
 
 function shapePo(row: Record<string, unknown>, history: PoHistoryRow[] = []) {
@@ -82,7 +83,7 @@ async function loadHistoryMap(
     .in('po_id', poIds)
     .order('created_at', { ascending: true })
   if (error) {
-    console.error('[po_history:list]', error.message)
+    logDbError('[po_history:list]', error)
     return map
   }
   for (const row of (data ?? []) as PoHistoryRow[]) {
@@ -158,7 +159,10 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, requirePer
     }
     const generated = poGeneratedAmount({ amount: existing.amount }, invoice)
     const requested = req.body?.releasedAmount
-    const releasedAmount = requested == null || requested === '' ? generated : money(requested)
+    const releasedAmount =
+      requested == null || requested === ''
+        ? generated
+        : Math.round(money(requested) * 100) / 100
     if (generated <= 0) {
       res.status(400).json({ error: 'Payment order has no amount to release' })
       return
@@ -189,7 +193,9 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, requirePer
       .select(PO_SELECT)
       .single()
     if (updateError || !updated) {
-      res.status(400).json({ error: updateError?.message || 'Failed to approve payment order' })
+      res.status(400).json({
+        error: updateError ? publicDbError(updateError, 'Failed to approve payment order') : 'Payment order changed. Refresh and try again.',
+      })
       return
     }
     await recordHistory(supabase, {
@@ -226,7 +232,7 @@ paymentOrdersRouter.post('/payment-orders/:id/approve', authRequired, requirePer
         .eq('id', invoiceId)
         .eq('status', 'Approved')
         .select('id')
-      if (invErr) console.error('[invoices:markPaid]', invErr.message)
+      if (invErr) logDbError('[invoices:markPaid]', invErr)
       else if (paidRows?.length) {
         await audit(
           'MarkPaid',
@@ -284,7 +290,9 @@ paymentOrdersRouter.post('/payment-orders/:id/reject', authRequired, requirePerm
       .select(PO_SELECT)
       .single()
     if (updateError || !updated) {
-      res.status(400).json({ error: updateError?.message || 'Failed to reject payment order' })
+      res.status(400).json({
+        error: updateError ? publicDbError(updateError, 'Failed to reject payment order') : 'Payment order changed. Refresh and try again.',
+      })
       return
     }
     await recordHistory(supabase, {
@@ -381,6 +389,10 @@ paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, requirePe
       const serial = poSerial(row)
       const invoice = firstRel(row.invoices as NestedInvoice | NestedInvoice[] | null)
       const releasedAmount = poGeneratedAmount({ amount: row.amount }, invoice)
+      if (releasedAmount <= 0) {
+        outcomes.push({ serial, outcome: 'failed' })
+        continue
+      }
       const { data: updated, error: updateError } = await supabase
         .from('po_versions')
         .update(releasePatch({ email, now, releasedAmount, releasedVia, releaseReference, remarks }))
@@ -422,7 +434,7 @@ paymentOrdersRouter.post('/payment-orders/bulk-release', authRequired, requirePe
           .eq('id', invoiceId)
           .eq('status', 'Approved')
           .select('id')
-        if (invErr) console.error('[invoices:markPaid]', invErr.message)
+        if (invErr) logDbError('[invoices:markPaid]', invErr)
         else if (paidRows?.length) {
           await audit('MarkPaid', 'Invoice', invoiceId, `Invoice marked Paid after PO ${label} released`)
         }

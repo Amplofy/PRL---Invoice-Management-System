@@ -79,6 +79,17 @@ create index if not exists idx_po_versions_status on public.po_versions(status);
 create index if not exists idx_po_history_po on public.po_history(po_id);
 create index if not exists idx_po_history_created on public.po_history(created_at);
 
+-- One payment order per invoice. Existing duplicates must be reconciled first;
+-- otherwise the unique index is skipped so this migration stays re-runnable.
+do $$
+begin
+  if not exists (
+    select 1 from public.po_versions group by invoice_id having count(*) > 1
+  ) then
+    execute 'create unique index if not exists idx_po_versions_invoice_unique on public.po_versions(invoice_id)';
+  end if;
+end $$;
+
 alter table public.po_history enable row level security;
 
 insert into public.permissions (id, name, category) values

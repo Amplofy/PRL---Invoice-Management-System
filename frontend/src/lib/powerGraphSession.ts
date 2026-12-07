@@ -217,7 +217,7 @@ export async function ingestPowerGraphFiles(files: File[]): Promise<{ added: num
         groups = parseTsvGroups(await file.text(), file.name.replace(/\.[^.]+$/, '') || 'TSV')
         format = 'tsv'
       } else if (lower.endsWith('.pdf')) {
-        if (demo) throw new Error('PDF needs a signed-in session. Drop CSV, XLSX, XLS or JSON locally.')
+        if (demo) throw new Error('PDF needs a signed-in session. Drop CSV, XLSX or JSON locally.')
         const form = new FormData()
         form.append('file', file)
         const parsed = await apiUpload<{ fileName: string; format: string; groups: PowerGroup[] }>('/api/compare/parse', form)

@@ -183,7 +183,9 @@ export function costElementBreakup(
       .filter((b) => b.fy === fy && (b.cost_element || 'Uncoded') === code)
       .reduce((s, b) => s + Number(b.amount ?? 0), 0)
     const ofCode = invoicesOfFy(invoices, fy).filter((i) => (i.cost_element || 'Uncoded') === code)
-    const invoiced = ofCode.reduce((s, i) => s + Number(i.amount ?? 0), 0)
+    const invoiced = ofCode
+      .filter((i) => !['Rejected', 'Void'].includes(String(i.status ?? '')))
+      .reduce((s, i) => s + invoiceApprovedAmount(i), 0)
     const unpaid = ofCode
       .filter((i) => isAccrualOpenStatus(i.status))
       .reduce((s, i) => s + invoiceAccrualAmount(i), 0)

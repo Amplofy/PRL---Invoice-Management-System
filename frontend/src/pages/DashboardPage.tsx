@@ -20,10 +20,13 @@ import {
 import { apiGet } from '../lib/api'
 import { downloadTableWorkbook } from '../lib/analysisWorkbook'
 import { formatMoney, formatDate, timeAgo } from '../lib/format'
+
+const DASHBOARD_NOW = new Date()
 import { useThemeColors } from '../lib/themeColors'
 import { currentFiscalYear, elapsedFyMonths, fiscalShortRange, invoiceBudgetDate, invoiceBudgetFy, isClosedFiscalYear, nearbyFiscalYears } from '../lib/fiscal'
 import { invoiceListPath } from '../lib/invoiceWindow'
 import { countsTowardUtilization } from '../lib/invoice'
+import { invoiceApprovedAmount } from '../lib/paymentOrder'
 import { useLiveDomain } from '../lib/store'
 import { contractNoOf, vendorNameOf } from '../lib/relations'
 import { costElementBreakup, filterAccrualYears, fyKpis, monthlyTrendByBudgetDate, paymentSplit, statusBreakdown, yearlyBudgetFigures, type AccrualSortKey } from '../lib/fyAnalysis'
@@ -221,7 +224,7 @@ export default function DashboardPage() {
       usedByNo[no] ??= { used: 0, count: 0 }
       usedByNo[no].count += 1
       if (countsTowardUtilization(String(inv.status ?? ''))) {
-        usedByNo[no].used += Number(inv.amount ?? 0)
+        usedByNo[no].used += invoiceApprovedAmount(inv)
       }
     }
     return (data?.utilization ?? [])
@@ -255,7 +258,7 @@ export default function DashboardPage() {
     () =>
       Array.from(
         new Set([
-          ...nearbyFiscalYears(new Date(), 2, 0),
+          ...nearbyFiscalYears(DASHBOARD_NOW, 2, 0),
           ...(allInvoices.map((i) => invoiceBudgetFy(i)).filter(Boolean) as string[]),
         ]),
       ).sort(),
@@ -295,7 +298,7 @@ export default function DashboardPage() {
     const rows = fyInvoices.filter((i) => String(invoiceBudgetDate(i) ?? '').startsWith(month)).map(toDrillRow)
     setDrill({
       title: `${hudFy} · ${trendData.labels[idx] ?? month}`,
-      subtitle: `${rows.length} invoices by service end`,
+      subtitle: `${rows.length} invoices by service start`,
       rows,
       listQuery: { fy: hudFy, month, sort: 'invoice_date', dir: 'desc' },
     })
@@ -325,7 +328,7 @@ export default function DashboardPage() {
   const volMax = Math.max(0, ...fyVolume.map((m) => m.count))
   const ytdCount = fyInvoices.length
 
-  const today = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  const today = DASHBOARD_NOW.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 
   return (
     <div className="mx-auto max-w-[1440px] space-y-5">
@@ -373,7 +376,7 @@ export default function DashboardPage() {
             {year}
           </button>
         ))}
-        <span className="text-xs text-[var(--text-dim)]">Budget year = service end, else invoice date</span>
+        <span className="text-xs text-[var(--text-dim)]">Budget year = service start, else invoice date</span>
       </div>
 
       {/* KPI row — scoped to selected FY */}
@@ -391,7 +394,7 @@ export default function DashboardPage() {
           value={`Rs ${formatMoney(k.totalValue)}`}
           icon={<Banknote size={18} className="text-white" />}
           tone="ok"
-          sub="service ended in this FY"
+          sub="service started in this FY"
           delay={60}
         />
         <KpiCard
@@ -466,7 +469,7 @@ export default function DashboardPage() {
                       void downloadTableWorkbook({
                         filename: `PRL-EOMS-${hudFy}-invoice-value.xlsx`,
                         title: `${hudFy} invoice value`,
-                        subtitle: 'Monthly invoice value by service end',
+                        subtitle: 'Monthly invoice value by service start',
                         columns: [
                           { key: 'Month', header: 'Month', width: 16 },
                           { key: 'Invoices', header: 'Invoices', kind: 'int', width: 12 },
@@ -545,7 +548,7 @@ export default function DashboardPage() {
           <header className="ct-fy-head">
             <div>
               <h2 className="ct-fy-title">This fiscal year</h2>
-              <p className="ct-fy-sub">{hudFy} · {fiscalShortRange(hudFy)} · budget year is service end, then invoice date</p>
+              <p className="ct-fy-sub">{hudFy} · {fiscalShortRange(hudFy)} · budget year is service start, then invoice date</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {fyChipOptions.map((year) => (
@@ -700,7 +703,7 @@ export default function DashboardPage() {
                 <div className="text-sm font-bold">{hudFy} budget breakup</div>
                 <p className="mt-1 text-xs text-[var(--text-dim)]">
                   {hudFy === fyNow
-                    ? 'Remaining is yearly budget minus payments released for invoices whose service ended in this year.'
+                    ? 'Remaining is yearly budget minus payments released for invoices whose service started in this year.'
                     : 'Closed year: unpaid sits on Accrual Balance. Released-in-year does not hit running remaining.'}
                 </p>
               </div>

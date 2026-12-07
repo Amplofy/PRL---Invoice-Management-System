@@ -7,11 +7,12 @@ import { useToast } from '../components/ui/Toast'
 import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
 import EmptyState from '../components/ui/EmptyState'
+import Button from '../components/ui/Button'
 import DataToolbar from '../components/ui/DataToolbar'
 import ColumnsButton from '../components/ui/ColumnsButton'
 import AdvancedFilter from '../components/ui/AdvancedFilter'
 import SummaryCards from '../components/ui/SummaryCards'
-import { useColumnVisibility } from '../lib/columns'
+import { useColumnVisibility, prioritiesFrom, type ColumnPriority } from '../lib/columns'
 import { applyFilters, type FilterColumnDef, type FilterLogic, type FilterState } from '../lib/filters'
 import { sortRows, dateSortValue, type SortDirection } from '../lib/export'
 import SortableTh from '../components/ui/SortableTh'
@@ -26,14 +27,14 @@ interface AuditEntry {
   summary: string | null
 }
 
-const AUDIT_COLUMN_DEFS = [
-  { key: 'action', label: 'Action' },
-  { key: 'entity', label: 'Entity' },
-  { key: 'entity_id', label: 'Entity ID' },
-  { key: 'summary', label: 'Summary' },
-  { key: 'user', label: 'User' },
-  { key: 'when', label: 'When' },
-  { key: 'exact_time', label: 'Exact Time' },
+const AUDIT_COLUMN_DEFS: Array<{ key: string; label: string; priority: ColumnPriority }> = [
+  { key: 'action', label: 'Action', priority: 1 },
+  { key: 'entity', label: 'Entity', priority: 1 },
+  { key: 'entity_id', label: 'Entity ID', priority: 4 },
+  { key: 'summary', label: 'Summary', priority: 1 },
+  { key: 'user', label: 'User', priority: 2 },
+  { key: 'when', label: 'When', priority: 2 },
+  { key: 'exact_time', label: 'Exact Time', priority: 5 },
 ]
 
 const AUDIT_DEFAULT_COLUMNS = ['action', 'entity', 'summary', 'user', 'when']
@@ -66,7 +67,10 @@ function actionBadge(action: string): string {
 
 export default function AuditLogPage() {
   const [entries, setEntries] = useState<AuditEntry[]>([])
+  const [total, setTotal] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [search, setSearch] = useState('')
   const [filters, setFilters] = useState<FilterState[]>([])
   const [filterLogic, setFilterLogic] = useState<FilterLogic>('and')
@@ -77,25 +81,50 @@ export default function AuditLogPage() {
     setSortDir(dir)
   }
   const col = useColumnVisibility(
-    'prl-eoms-cols-audit-log',
+    'prl-eoms-cols-audit-log-v2',
     AUDIT_COLUMN_DEFS.map((c) => c.key),
     AUDIT_DEFAULT_COLUMNS,
+    prioritiesFrom(AUDIT_COLUMN_DEFS),
   )
   const toast = useToast()
 
   useEffect(() => {
+    let cancelled = false
     const load = async () => {
       try {
-        const d = await apiGet<{ auditLog: AuditEntry[] }>('/api/audit-log')
+        const d = await apiGet<{ auditLog: AuditEntry[]; total?: number; hasMore?: boolean }>(
+          '/api/audit-log?limit=200&offset=0',
+        )
+        if (cancelled) return
         setEntries(d.auditLog)
+        setTotal(d.total ?? d.auditLog.length)
+        setHasMore(Boolean(d.hasMore))
       } catch (e) {
-        toast.error('Failed to load audit log', (e as Error).message)
+        if (!cancelled) toast.error('Failed to load audit log', (e as Error).message)
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
-    load()
+    void load()
+    return () => { cancelled = true }
   }, [toast])
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    try {
+      const d = await apiGet<{ auditLog: AuditEntry[]; total?: number; hasMore?: boolean }>(
+        `/api/audit-log?limit=200&offset=${entries.length}`,
+      )
+      setEntries((prev) => [...prev, ...d.auditLog])
+      setTotal(d.total ?? entries.length + d.auditLog.length)
+      setHasMore(Boolean(d.hasMore))
+    } catch (e) {
+      toast.error('Failed to load older events', (e as Error).message)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const actions = useMemo(
     () => Array.from(new Set(entries.map((e) => e.action))).sort(),
@@ -159,7 +188,7 @@ export default function AuditLogPage() {
       <PageHeader
         title="Audit Log"
         description="Immutable trail of every action across the system."
-        actions={<span className="badge badge-info"><ScrollText size={13} /> {entries.length} events</span>}
+        actions={<span className="badge badge-info"><ScrollText size={13} /> {total} events</span>}
       />
 
       <SummaryCards
@@ -167,7 +196,7 @@ export default function AuditLogPage() {
           {
             label: 'Events Shown',
             value: String(filtered.length),
-            sub: `of ${entries.length} total`,
+            sub: `of ${total} total`,
             icon: <ScrollText size={16} />,
             tone: 'primary',
           },
@@ -207,10 +236,11 @@ export default function AuditLogPage() {
       >
         <ColumnsButton
           columns={AUDIT_COLUMN_DEFS}
-          isVisible={col.show}
+          isVisible={col.selected}
           onToggle={col.toggle}
           onReset={col.reset}
           hiddenCount={col.hiddenCount}
+          autoHiddenCount={col.autoHiddenCount}
         />
       </DataToolbar>
 
@@ -261,6 +291,16 @@ export default function AuditLogPage() {
             description="Adjust the filters or search to see more of the trail."
             icon={<ScrollText size={28} />}
           />
+        )}
+        {hasMore && (
+          <div className="flex items-center justify-center gap-3 border-t border-[var(--border)] p-3">
+            <span className="text-xs text-[var(--text-muted)]">
+              Showing {entries.length} of {total}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => void loadMore()} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : 'Load older events'}
+            </Button>
+          </div>
         )}
       </GlassCard>
     </div>

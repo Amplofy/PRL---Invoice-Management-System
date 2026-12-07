@@ -5,8 +5,11 @@ import {
   LOCKOUT_MS,
   lockoutMessage,
   lockoutStatus,
+  lockoutStatusShared,
   recordLoginFailure,
+  recordLoginFailureShared,
   recordLoginSuccess,
+  recordLoginSuccessShared,
   resetLockoutStore,
 } from '../src/services/loginLockout.js'
 
@@ -55,5 +58,16 @@ describe('loginLockout', () => {
     const state = lockoutStatus('b@prl.com.pk', now)
     assert.equal(state.failures, 0)
     assert.equal(state.locked, false)
+  })
+
+  it('uses the same local fallback when no shared store is configured', async () => {
+    const now = 1_700_000_000_000
+    let state = await lockoutStatusShared('c@prl.com.pk', now)
+    assert.equal(state.remainingAttempts, LOCKOUT_LIMIT)
+    state = await recordLoginFailureShared('c@prl.com.pk', now)
+    assert.equal(state.failures, 1)
+    await recordLoginSuccessShared('c@prl.com.pk')
+    state = await lockoutStatusShared('c@prl.com.pk', now)
+    assert.equal(state.failures, 0)
   })
 })

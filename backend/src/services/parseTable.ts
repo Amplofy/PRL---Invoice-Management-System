@@ -128,7 +128,12 @@ export function matrixToRecords(matrix: string[][]): Record<string, unknown>[] {
 
 /** Split extracted PDF/OCR text into a cell matrix. */
 export function textToMatrix(text: string): string[][] {
-  const lines = text.split(/\r?\n/).map((l) => l.replace(/\s+$/g, '')).filter((l) => l.trim())
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+$/g, ''))
+    .filter((l) => l.trim())
+    // Document header fields ("Invoice No: ...") are metadata, not table rows.
+    .filter((l) => !/^[A-Za-z][A-Za-z /&()#._-]{2,40}:\s+\S/.test(l))
   const matrix: string[][] = []
   for (const line of lines) {
     let cells = line.split(/\t/).map((c) => c.trim())
@@ -149,7 +154,21 @@ function expandCollapsedColumns(matrix: string[][]): string[][] {
   const split = matrix.map((r) => String(r[0] ?? '').trim().split(/\s+/).filter(Boolean))
   const wide = split.filter((r) => r.length >= 2)
   if (wide.length < 2) return matrix
-  return split.filter((r) => r.length > 0)
+
+  const counts = new Map<number, number>()
+  for (const row of wide) counts.set(row.length, (counts.get(row.length) ?? 0) + 1)
+  const target = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0] ?? 2
+  if (target < 2) return split.filter((r) => r.length > 0)
+
+  return split
+    .filter((row) => row.length >= target)
+    .map((row) => {
+      if (row.length === target) return row
+      // A multi-word header ("Invoice No") can produce one extra token; merge
+      // the leading tokens until the row matches the table's column count.
+      const extra = row.length - target
+      return [row.slice(0, extra + 1).join(' '), ...row.slice(extra + 1)]
+    })
 }
 
 export function inferColumns(rows: Record<string, unknown>[]): string[] {

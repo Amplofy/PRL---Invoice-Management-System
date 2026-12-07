@@ -22,7 +22,7 @@ import SummaryCards from '../components/ui/SummaryCards'
 import { sortRows, dateSortValue, type SortDirection } from '../lib/export'
 import { downloadTableWorkbook } from '../lib/analysisWorkbook'
 import { useAuth, isAdmin } from '../lib/auth'
-import { useColumnVisibility } from '../lib/columns'
+import { useColumnVisibility, prioritiesFrom, type ColumnPriority } from '../lib/columns'
 import { applyFilters, type FilterColumnDef, type FilterLogic, type FilterState } from '../lib/filters'
 import { groupRows } from '../lib/grouping'
 import { useFyLock } from '../lib/FyLockProvider'
@@ -30,7 +30,7 @@ import { isClosedDate } from '../lib/fiscal'
 import SortableTh from '../components/ui/SortableTh'
 import { ColumnResizeProvider, HeaderTh } from '../components/ui/ResizableTh'
 import { vendorEmailOf, vendorNameOf } from '../lib/relations'
-import { t1Options, t2Options, t3Options, type ServiceMatrixRow } from '../lib/invoice'
+import { productOptions, t1Options, t2Options, t3Options, type ServiceMatrixRow } from '../lib/invoice'
 
 interface Vendor {
   id: string
@@ -47,23 +47,32 @@ interface Contract {
   value: number | null
   status: string | null
   vendors: Vendor[] | null
-  services?: Array<{ id?: string; t1: string; t2: string | null; t3: string | null }>
+  services?: Array<{
+    id?: string
+    t1: string
+    t2: string | null
+    t3: string | null
+    product_id?: string | null
+    product_name?: string | null
+    product_code?: string | null
+  }>
 }
 
-const CONTRACT_COLUMN_DEFS = [
-  { key: 'contract_no', label: 'Contract No' },
-  { key: 'vendor', label: 'Vendor' },
-  { key: 't1', label: 'Type' },
-  { key: 't2', label: 'Service' },
-  { key: 't3', label: 'Detail' },
-  { key: 'start_date', label: 'Start' },
-  { key: 'end_date', label: 'End' },
-  { key: 'period_days', label: 'Period (days)' },
-  { key: 'value', label: 'Value' },
-  { key: 'status', label: 'Status' },
+const CONTRACT_COLUMN_DEFS: Array<{ key: string; label: string; priority: ColumnPriority }> = [
+  { key: 'contract_no', label: 'Contract No', priority: 1 },
+  { key: 'vendor', label: 'Vendor', priority: 1 },
+  { key: 't1', label: 'Type', priority: 3 },
+  { key: 't2', label: 'Service', priority: 3 },
+  { key: 't3', label: 'Detail', priority: 5 },
+  { key: 'product', label: 'Product', priority: 4 },
+  { key: 'start_date', label: 'Start', priority: 2 },
+  { key: 'end_date', label: 'End', priority: 2 },
+  { key: 'period_days', label: 'Period (days)', priority: 5 },
+  { key: 'value', label: 'Value', priority: 1 },
+  { key: 'status', label: 'Status', priority: 1 },
 ]
 
-const CONTRACT_DEFAULT_COLUMNS = ['contract_no', 'vendor', 't1', 't2', 't3', 'start_date', 'end_date', 'value', 'status']
+const CONTRACT_DEFAULT_COLUMNS = ['contract_no', 'vendor', 'start_date', 'end_date', 'value', 'status']
 
 function contractPeriodDays(c: Contract): number | null {
   if (!c.start_date || !c.end_date) return null
@@ -76,17 +85,24 @@ function serviceTriple(s: { t1: string; t2?: string | null; t3?: string | null }
   return [s.t1, s.t2, s.t3].filter(Boolean).join(' / ')
 }
 
-function serviceKey(s: { t1: string; t2?: string | null; t3?: string | null }): string {
-  return `${s.t1}|${s.t2 ?? ''}|${s.t3 ?? ''}`
+function serviceKey(s: { t1: string; t2?: string | null; t3?: string | null; product_id?: string | null }): string {
+  return `${s.t1}|${s.t2 ?? ''}|${s.t3 ?? ''}|${s.product_id ?? ''}`
 }
 
-function emptyServiceRow(): { t1: string; t2: string; t3: string } {
-  return { t1: '', t2: '', t3: '' }
+function emptyServiceRow(): { t1: string; t2: string; t3: string; product_id: string; product_name: string } {
+  return { t1: '', t2: '', t3: '', product_id: '', product_name: '' }
 }
 
 function contractServicesLabel(c: Contract): string {
   if (c.services?.length) return c.services.map(serviceTriple).join('; ')
   return c.service ?? ''
+}
+
+function uniqueProductField(c: Contract): string {
+  if (c.services?.length) {
+    return [...new Set(c.services.map((s) => String(s.product_name ?? '').trim()).filter(Boolean))].join('; ')
+  }
+  return ''
 }
 
 function uniqueServiceField(c: Contract, field: 't1' | 't2' | 't3'): string {
@@ -103,6 +119,7 @@ const CONTRACT_FILTER_COLUMNS: FilterColumnDef[] = [
   { key: 't1', label: 'Type', type: 'text' },
   { key: 't2', label: 'Service', type: 'text' },
   { key: 't3', label: 'Detail', type: 'text' },
+  { key: 'product', label: 'Product', type: 'text' },
   { key: 'status', label: 'Status', type: 'select' },
   { key: 'value', label: 'Value', type: 'number' },
   { key: 'start_date', label: 'Start Date', type: 'date' },
@@ -126,9 +143,10 @@ export default function ContractsPage() {
   const [filterLogic, setFilterLogic] = useState<FilterLogic>('and')
   const [groupKey, setGroupKey] = useState<string | null>(null)
   const col = useColumnVisibility(
-    'prl-eoms-cols-contracts-v2',
+    'prl-eoms-cols-contracts-v3',
     CONTRACT_COLUMN_DEFS.map((c) => c.key),
     CONTRACT_DEFAULT_COLUMNS,
+    prioritiesFrom(CONTRACT_COLUMN_DEFS),
   )
   const toast = useToast()
   const { user } = useAuth()
@@ -224,6 +242,7 @@ export default function ContractsPage() {
       if (key === 't1') return uniqueServiceField(c, 't1')
       if (key === 't2') return uniqueServiceField(c, 't2')
       if (key === 't3') return uniqueServiceField(c, 't3')
+      if (key === 'product') return uniqueProductField(c)
       return (c as unknown as Record<string, string | number | null>)[key] ?? null
     }, filterLogic)
   }, [contracts, search, filters, filterColumns, filterLogic])
@@ -236,6 +255,7 @@ export default function ContractsPage() {
     { key: 't1', label: 'Type' },
     { key: 't2', label: 'Service' },
     { key: 't3', label: 'Detail' },
+    { key: 'product', label: 'Product' },
     { key: 'status', label: 'Status' },
   ]
 
@@ -244,6 +264,7 @@ export default function ContractsPage() {
     if (key === 't1') return uniqueServiceField(c, 't1')
     if (key === 't2') return uniqueServiceField(c, 't2')
     if (key === 't3') return uniqueServiceField(c, 't3')
+    if (key === 'product') return uniqueProductField(c)
     return (c as unknown as Record<string, string | number | null>)[key] ?? null
   }
 
@@ -270,6 +291,8 @@ export default function ContractsPage() {
                         ? uniqueServiceField(row, 't2')
                         : key === 't3'
                           ? uniqueServiceField(row, 't3')
+                          : key === 'product'
+                            ? uniqueProductField(row)
                     : String((row as unknown as Record<string, unknown>)[key] ?? ''),
       ),
     [filtered, sortBy, sortDir],
@@ -289,6 +312,7 @@ export default function ContractsPage() {
       t1: 'Type',
       t2: 'Service',
       t3: 'Detail',
+      product: 'Product',
       status: 'Status',
     }
     try {
@@ -308,6 +332,7 @@ export default function ContractsPage() {
           { key: 'Type', header: 'Type', width: 16 },
           { key: 'Service', header: 'Service', width: 18 },
           { key: 'Detail', header: 'Detail', width: 18 },
+          { key: 'Product', header: 'Product', width: 20 },
           { key: 'Services', header: 'Services', width: 32 },
           { key: 'Start', header: 'Start', kind: 'date', width: 14 },
           { key: 'End', header: 'End', kind: 'date', width: 14 },
@@ -322,6 +347,7 @@ export default function ContractsPage() {
           Type: uniqueServiceField(c, 't1'),
           Service: uniqueServiceField(c, 't2'),
           Detail: uniqueServiceField(c, 't3'),
+          Product: uniqueProductField(c),
           Services: contractServicesLabel(c),
           Start: c.start_date ?? '',
           End: c.end_date ?? '',
@@ -404,16 +430,17 @@ export default function ContractsPage() {
       >
         <ColumnsButton
           columns={CONTRACT_COLUMN_DEFS}
-          isVisible={col.show}
+          isVisible={col.selected}
           onToggle={col.toggle}
           onReset={col.reset}
           hiddenCount={col.hiddenCount}
+          autoHiddenCount={col.autoHiddenCount}
         />
         <GroupByPicker options={GROUP_BY_CONTRACT} value={groupKey} onChange={setGroupKey} />
       </DataToolbar>
 
       <GlassCard className="overflow-hidden">
-        <ColumnResizeProvider storageKey="prl-eoms-colw-contracts">
+        <ColumnResizeProvider storageKey="prl-eoms-colw-contracts-v2">
         <div className={`table-scroll${col.hasExtra ? ' has-extra' : ''}`}>
           <table className="data-table">
             <thead>
@@ -423,18 +450,26 @@ export default function ContractsPage() {
                 {col.show('t1') && <SortableTh label="Type" columnKey="t1" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('t2') && <SortableTh label="Service" columnKey="t2" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('t3') && <SortableTh label="Detail" columnKey="t3" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
+                {col.show('product') && <SortableTh label="Product" columnKey="product" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
                 {col.show('start_date') && <SortableTh label="Start" columnKey="start_date" sortKey={sortBy} direction={sortDir} onSort={onSort} preferDesc />}
                 {col.show('end_date') && <SortableTh label="End" columnKey="end_date" sortKey={sortBy} direction={sortDir} onSort={onSort} preferDesc />}
                 {col.show('period_days') && <SortableTh label="Period (days)" columnKey="period_days" sortKey={sortBy} direction={sortDir} onSort={onSort} preferDesc align="right" />}
                 {col.show('value') && <SortableTh label="Value" columnKey="value" sortKey={sortBy} direction={sortDir} onSort={onSort} preferDesc align="right" />}
                 {col.show('status') && <SortableTh label="Status" columnKey="status" sortKey={sortBy} direction={sortDir} onSort={onSort} />}
-                {admin && <HeaderTh columnKey="actions" className="text-right" align="right" resizable={false}>Actions</HeaderTh>}
+                {admin && <HeaderTh columnKey="actions" className="text-right action-cell" align="right" resizable={false}>Actions</HeaderTh>}
               </tr>
             </thead>
             <tbody>
               {(() => {
                 const renderRow = (c: Contract) => (
-                  <tr key={c.id}>
+                  <tr
+                    key={c.id}
+                    className={admin ? 'row-clickable' : undefined}
+                    tabIndex={admin ? 0 : undefined}
+                    title={admin ? 'Open contract' : undefined}
+                    onClick={() => { if (admin) setEditing(c) }}
+                    onKeyDown={(e) => { if (admin && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setEditing(c) } }}
+                  >
                     {col.show('contract_no') && (
                       <td className="font-semibold">
                         <span className="inline-flex items-center gap-1.5">
@@ -449,6 +484,7 @@ export default function ContractsPage() {
                     {col.show('t1') && <td className="text-xs">{uniqueServiceField(c, 't1') || '—'}</td>}
                     {col.show('t2') && <td className="text-xs">{uniqueServiceField(c, 't2') || '—'}</td>}
                     {col.show('t3') && <td className="text-xs">{uniqueServiceField(c, 't3') || '—'}</td>}
+                    {col.show('product') && <td className="text-xs">{uniqueProductField(c) || '—'}</td>}
                     {col.show('start_date') && <td>{formatDate(c.start_date)}</td>}
                     {col.show('end_date') && <td>{formatDate(c.end_date)}</td>}
                     {col.show('period_days') && (
@@ -457,12 +493,12 @@ export default function ContractsPage() {
                     {col.show('value') && <td className="text-right font-semibold">{formatMoney(c.value)}</td>}
                     {col.show('status') && <td>{expiryBadge(c)}</td>}
                     {admin && (
-                      <td>
+                      <td className="action-cell">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button className="btn btn-ghost btn-sm" title="Edit" onClick={() => setEditing(c)}>
-                            <Pencil size={14} />
+                          <button className="btn btn-ghost btn-sm" title="Edit contract" aria-label={`Edit ${c.contract_no}`} onClick={(e) => { e.stopPropagation(); setEditing(c) }}>
+                            <Pencil size={14} className="text-[var(--accent)]" />
                           </button>
-                          <button className="btn btn-ghost btn-sm" title="Delete" onClick={() => remove(c)}>
+                          <button className="btn btn-ghost btn-sm" title="Delete" onClick={(e) => { e.stopPropagation(); remove(c) }}>
                             <Trash2 size={14} className="text-[var(--danger)]" />
                           </button>
                         </div>
@@ -560,9 +596,16 @@ interface ContractFormModalProps {
 }
 
 function ContractFormModal({ open, contract, vendors, onClose, onSaved }: ContractFormModalProps) {
-  const [form, setForm] = useState<Record<string, string>>({})
+  const [form, setForm] = useState<Record<string, string>>({
+    contract_no: '',
+    vendor_id: '',
+    start_date: '',
+    end_date: '',
+    value: '',
+    status: 'Open',
+  })
   const [matrix, setMatrix] = useState<ServiceMatrixRow[]>([])
-  const [selected, setSelected] = useState<Array<{ t1: string; t2: string; t3: string }>>([emptyServiceRow()])
+  const [selected, setSelected] = useState<Array<{ t1: string; t2: string; t3: string; product_id: string; product_name: string }>>([emptyServiceRow()])
   const [saving, setSaving] = useState(false)
   const toast = useToast()
   const { guardWrite } = useFyLock()
@@ -581,6 +624,8 @@ function ContractFormModal({ open, contract, vendors, onClose, onSaved }: Contra
       t1: s.t1,
       t2: s.t2 ?? '',
       t3: s.t3 ?? '',
+      product_id: s.product_id ?? '',
+      product_name: s.product_name ?? '',
     }))
     setSelected(existing.length ? existing : [emptyServiceRow()])
     void apiGet<{ serviceMatrix: ServiceMatrixRow[] }>('/api/service-matrix')
@@ -591,7 +636,10 @@ function ContractFormModal({ open, contract, vendors, onClose, onSaved }: Contra
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }))
 
-  const setService = (idx: number, patch: Partial<{ t1: string; t2: string; t3: string }>) => {
+  const setService = (
+    idx: number,
+    patch: Partial<{ t1: string; t2: string; t3: string; product_id: string; product_name: string }>,
+  ) => {
     setSelected((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)))
   }
 
@@ -601,7 +649,13 @@ function ContractFormModal({ open, contract, vendors, onClose, onSaved }: Contra
       return
     }
     const cleaned = selected
-      .map((s) => ({ t1: s.t1.trim(), t2: s.t2.trim() || null, t3: s.t3.trim() || null }))
+      .map((s) => ({
+        t1: s.t1.trim(),
+        t2: s.t2.trim() || null,
+        t3: s.t3.trim() || null,
+        product_id: s.product_id || null,
+        product_name: s.product_name || null,
+      }))
       .filter((s) => s.t1)
     if (!cleaned.length) {
       toast.error('Add at least one service')
@@ -615,6 +669,11 @@ function ContractFormModal({ open, contract, vendors, onClose, onSaved }: Contra
       const t3s = t3Options(matrix, row.t1, row.t2)
       if (t3s.length && !row.t3) {
         toast.error('Each service needs Type 3')
+        return
+      }
+      const products = productOptions(matrix, row.t1, row.t2, row.t3)
+      if (products.length && !row.product_id) {
+        toast.error('Each service needs a product')
         return
       }
     }
@@ -704,27 +763,49 @@ function ContractFormModal({ open, contract, vendors, onClose, onSaved }: Contra
             {selected.map((row, idx) => {
               const t2s = t2Options(matrix, row.t1)
               const t3s = t3Options(matrix, row.t1, row.t2)
+              const products = productOptions(matrix, row.t1, row.t2, row.t3)
               return (
-                <div key={`svc-${idx}`} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                <div key={`svc-${idx}`} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_1fr_1fr_1fr_auto]">
                   <SelectMenu
                     value={row.t1}
                     placeholder="Type 1…"
                     options={t1Options(matrix).map((o) => ({ value: o, label: o }))}
-                    onChange={(t1) => setService(idx, { t1, t2: '', t3: '' })}
+                    onChange={(t1) => setService(idx, { t1, t2: '', t3: '', product_id: '', product_name: '' })}
                   />
                   <SelectMenu
                     value={row.t2}
                     disabled={!row.t1}
                     placeholder={row.t1 ? 'Type 2…' : 'Select type 1 first'}
                     options={t2s.map((o) => ({ value: o, label: o }))}
-                    onChange={(t2) => setService(idx, { t2, t3: '' })}
+                    onChange={(t2) => setService(idx, { t2, t3: '', product_id: '', product_name: '' })}
                   />
                   <SelectMenu
                     value={row.t3}
                     disabled={!row.t2}
                     placeholder={row.t2 ? (t3s.length ? 'Type 3…' : '—') : 'Select type 2 first'}
                     options={t3s.map((o) => ({ value: o, label: o }))}
-                    onChange={(t3) => setService(idx, { t3 })}
+                    onChange={(t3) => {
+                      const options = productOptions(matrix, row.t1, row.t2, t3)
+                      const chosen = options.length === 1 ? options[0] : null
+                      setService(idx, {
+                        t3,
+                        product_id: chosen?.value ?? '',
+                        product_name: chosen?.label ?? '',
+                      })
+                    }}
+                  />
+                  <SelectMenu
+                    value={row.product_id}
+                    disabled={!row.t3 || products.length === 0}
+                    placeholder={!row.t3 ? 'Select type 3 first' : products.length ? 'Product…' : '—'}
+                    options={products.map((p) => ({
+                      value: p.value,
+                      label: p.code ? `${p.label} (${p.code})` : p.label,
+                    }))}
+                    onChange={(product_id) => {
+                      const chosen = products.find((p) => p.value === product_id)
+                      setService(idx, { product_id, product_name: chosen?.label ?? '' })
+                    }}
                   />
                   <button
                     type="button"

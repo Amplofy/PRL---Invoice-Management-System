@@ -56,7 +56,10 @@ export default function Popover({
         onClose()
       }
     }
-    const onScroll = () => onClose()
+    const onScroll = (event: Event) => {
+      if (panelRef.current?.contains(event.target as Node)) return
+      onClose()
+    }
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', onClose)
     window.addEventListener('scroll', onScroll, true)

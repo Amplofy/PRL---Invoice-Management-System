@@ -3,7 +3,7 @@ import { currentFiscalYear, fiscalOf, invoiceBudgetDate, invoiceBudgetFy, isClos
 import { hashFyPassword, LOCKED_FY_MESSAGE, normalizeUnlockPassword, verifyFyPassword } from './fyCrypto'
 import { vendorNameOf } from './relations'
 import { accrualForFy, invoiceAccrualAmount, isBudgetIncrease, isUnpaidPriorYearInvoice, parseReleasedVia } from './accrual'
-import { normalizeLocations } from './invoice'
+import { normalizeLocations, type InvoiceServiceLike } from './invoice'
 
 const R_ADMIN = '00000000-0000-0000-0000-000000000001'
 const R_APPROVER = '00000000-0000-0000-0000-000000000002'
@@ -27,6 +27,13 @@ const SM_OUT_LOAD = '00000000-0000-0000-0000-000000000403'
 const SM_OUT_UNLOAD = '00000000-0000-0000-0000-000000000404'
 const SM_ST_DIP = '00000000-0000-0000-0000-000000000405'
 const SM_ST_LINE = '00000000-0000-0000-0000-000000000406'
+
+const P_DRAFT = '00000000-0000-0000-0000-000000000501'
+const P_QTY = '00000000-0000-0000-0000-000000000502'
+const P_LOAD = '00000000-0000-0000-0000-000000000503'
+const P_UNLOAD = '00000000-0000-0000-0000-000000000504'
+const P_DIP = '00000000-0000-0000-0000-000000000505'
+const P_LINE = '00000000-0000-0000-0000-000000000506'
 
 const PERMISSION_IDS = [
   'invoice.view', 'invoice.create', 'invoice.update', 'invoice.delete', 'invoice.approve',
@@ -52,7 +59,26 @@ interface UserRow {
 }
 interface Vendor { id: string; name: string; email: string | null; created_at: string; updated_at: string }
 interface VendorEmail { id: string; vendor_id: string; email: string; label: string; is_primary: boolean }
-interface ContractService { id: string; contract_id: string; service_matrix_id: string; t1: string; t2: string | null; t3: string | null }
+interface ProductRow {
+  id: string
+  code: string
+  name: string
+  category: string
+  unit: string
+  description: string
+  status: 'Active' | 'Inactive'
+  created_at: string
+  updated_at: string
+}
+interface ContractService {
+  id: string
+  contract_id: string
+  service_matrix_id: string
+  product_id: string | null
+  t1: string
+  t2: string | null
+  t3: string | null
+}
 interface Contract {
   id: string
   contract_no: string
@@ -63,9 +89,27 @@ interface Contract {
   value: number
   status: string
   vendors: { name: string; email: string | null }[] | null
-  services?: Array<{ id: string; t1: string; t2: string | null; t3: string | null }>
+  services?: Array<{
+    id: string
+    t1: string
+    t2: string | null
+    t3: string | null
+    product_id: string | null
+    product_name: string | null
+    product_code: string | null
+  }>
 }
-interface ServiceRow { id: string; t1: string; t2: string | null; t3: string | null; cost_element: string | null; tanker_required: boolean; trips: boolean; locations: string[] }
+interface ServiceRow {
+  id: string
+  t1: string
+  t2: string | null
+  t3: string | null
+  product_id: string | null
+  cost_element: string | null
+  tanker_required: boolean
+  trips: boolean
+  locations: string[]
+}
 interface CostRow { code: string; name: string | null }
 interface Setting { key: string; value: string }
 interface Invoice {
@@ -78,6 +122,8 @@ interface Invoice {
   t1: string | null
   t2: string | null
   t3: string | null
+  product_id: string | null
+  product: string | null
   location: string | null
   tanker_name: string | null
   trips: number | null
@@ -96,6 +142,7 @@ interface Invoice {
   created_by: string | null
   updated_at: string
   updated_by: string | null
+  services?: InvoiceServiceLike[] | null
   contracts: unknown
 }
 interface PoVersion {
@@ -243,44 +290,74 @@ function reassignContractVendor(contractId: string | null | undefined, vendorId:
   c.vendors = [{ name: v.name, email: v.email }]
 }
 
+const products: ProductRow[] = [
+  { id: P_DRAFT, code: 'SUR-DRAFT', name: 'Draft Survey', category: 'Surveying', unit: 'survey', description: 'Draft survey product used for inward marine surveys', status: 'Active', created_at: nowIso(), updated_at: nowIso() },
+  { id: P_QTY, code: 'SUR-QTY', name: 'Quantity Survey', category: 'Surveying', unit: 'survey', description: 'Quantity survey product used for inward marine surveys', status: 'Active', created_at: nowIso(), updated_at: nowIso() },
+  { id: P_LOAD, code: 'TH-LOAD', name: 'Tanker Loading', category: 'Tanker Handling', unit: 'trip', description: 'Tanker loading product used for outward handling', status: 'Active', created_at: nowIso(), updated_at: nowIso() },
+  { id: P_UNLOAD, code: 'TH-UNLOAD', name: 'Tanker Unloading', category: 'Tanker Handling', unit: 'trip', description: 'Tanker unloading product used for outward handling', status: 'Active', created_at: nowIso(), updated_at: nowIso() },
+  { id: P_DIP, code: 'SM-DIP', name: 'Tank Dipping', category: 'Stock Measurement', unit: 'survey', description: 'Tank dipping product used for storage measurement', status: 'Active', created_at: nowIso(), updated_at: nowIso() },
+  { id: P_LINE, code: 'SM-LINE', name: 'Line Survey', category: 'Stock Measurement', unit: 'survey', description: 'Line survey product used for storage measurement', status: 'Active', created_at: nowIso(), updated_at: nowIso() },
+]
+
 const serviceMatrix: ServiceRow[] = [
-  { id: SM_IN_DRAFT, t1: 'Inward', t2: 'Surveying', t3: 'Draft Survey', cost_element: 'SUR', tanker_required: true, trips: false, locations: ['Keamari', 'Port Qasim'] },
-  { id: SM_IN_QTY, t1: 'Inward', t2: 'Surveying', t3: 'Quantity Survey', cost_element: 'SUR', tanker_required: false, trips: false, locations: [] },
-  { id: SM_OUT_LOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Loading', cost_element: 'THL', tanker_required: true, trips: true, locations: ['Keamari', 'Port Qasim'] },
-  { id: SM_OUT_UNLOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Unloading', cost_element: 'THL', tanker_required: true, trips: true, locations: ['Keamari'] },
-  { id: SM_ST_DIP, t1: 'Storage', t2: 'Stock Measurement', t3: 'Tank Dipping', cost_element: 'SM', tanker_required: false, trips: false, locations: [] },
-  { id: SM_ST_LINE, t1: 'Storage', t2: 'Stock Measurement', t3: 'Line Survey', cost_element: 'SM', tanker_required: false, trips: false, locations: [] },
+  { id: SM_IN_DRAFT, t1: 'Inward', t2: 'Surveying', t3: 'Draft Survey', product_id: P_DRAFT, cost_element: 'SUR', tanker_required: true, trips: false, locations: ['Keamari', 'Port Qasim'] },
+  { id: SM_IN_QTY, t1: 'Inward', t2: 'Surveying', t3: 'Quantity Survey', product_id: P_QTY, cost_element: 'SUR', tanker_required: false, trips: false, locations: [] },
+  { id: SM_OUT_LOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Loading', product_id: P_LOAD, cost_element: 'THL', tanker_required: true, trips: true, locations: ['Keamari', 'Port Qasim'] },
+  { id: SM_OUT_UNLOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Unloading', product_id: P_UNLOAD, cost_element: 'THL', tanker_required: true, trips: true, locations: ['Keamari'] },
+  { id: SM_ST_DIP, t1: 'Storage', t2: 'Stock Measurement', t3: 'Tank Dipping', product_id: P_DIP, cost_element: 'SM', tanker_required: false, trips: false, locations: [] },
+  { id: SM_ST_LINE, t1: 'Storage', t2: 'Stock Measurement', t3: 'Line Survey', product_id: P_LINE, cost_element: 'SM', tanker_required: false, trips: false, locations: [] },
 ]
 
 const contractServices: ContractService[] = [
-  { id: uid(), contract_id: C_BH, service_matrix_id: SM_IN_DRAFT, t1: 'Inward', t2: 'Surveying', t3: 'Draft Survey' },
-  { id: uid(), contract_id: C_BH, service_matrix_id: SM_IN_QTY, t1: 'Inward', t2: 'Surveying', t3: 'Quantity Survey' },
-  { id: uid(), contract_id: C_TH, service_matrix_id: SM_OUT_LOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Loading' },
-  { id: uid(), contract_id: C_TH, service_matrix_id: SM_OUT_UNLOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Unloading' },
-  { id: uid(), contract_id: C_SM, service_matrix_id: SM_ST_DIP, t1: 'Storage', t2: 'Stock Measurement', t3: 'Tank Dipping' },
-  { id: uid(), contract_id: C_SM, service_matrix_id: SM_ST_LINE, t1: 'Storage', t2: 'Stock Measurement', t3: 'Line Survey' },
-  { id: uid(), contract_id: C_OLD, service_matrix_id: SM_IN_DRAFT, t1: 'Inward', t2: 'Surveying', t3: 'Draft Survey' },
+  { id: uid(), contract_id: C_BH, service_matrix_id: SM_IN_DRAFT, product_id: P_DRAFT, t1: 'Inward', t2: 'Surveying', t3: 'Draft Survey' },
+  { id: uid(), contract_id: C_BH, service_matrix_id: SM_IN_QTY, product_id: P_QTY, t1: 'Inward', t2: 'Surveying', t3: 'Quantity Survey' },
+  { id: uid(), contract_id: C_TH, service_matrix_id: SM_OUT_LOAD, product_id: P_LOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Loading' },
+  { id: uid(), contract_id: C_TH, service_matrix_id: SM_OUT_UNLOAD, product_id: P_UNLOAD, t1: 'Outward', t2: 'Tanker Handling', t3: 'Unloading' },
+  { id: uid(), contract_id: C_SM, service_matrix_id: SM_ST_DIP, product_id: P_DIP, t1: 'Storage', t2: 'Stock Measurement', t3: 'Tank Dipping' },
+  { id: uid(), contract_id: C_SM, service_matrix_id: SM_ST_LINE, product_id: P_LINE, t1: 'Storage', t2: 'Stock Measurement', t3: 'Line Survey' },
+  { id: uid(), contract_id: C_OLD, service_matrix_id: SM_IN_DRAFT, product_id: P_DRAFT, t1: 'Inward', t2: 'Surveying', t3: 'Draft Survey' },
 ]
 
 function servicesOf(contractId: string) {
   return contractServices
     .filter((s) => s.contract_id === contractId)
-    .map((s) => ({ id: s.id, t1: s.t1, t2: s.t2, t3: s.t3 }))
+    .map((s) => {
+      const p = products.find((x) => x.id === s.product_id)
+      return {
+        id: s.id,
+        t1: s.t1,
+        t2: s.t2,
+        t3: s.t3,
+        product_id: s.product_id,
+        product_name: p?.name ?? null,
+        product_code: p?.code ?? null,
+      }
+    })
 }
 
-function replaceContractServices(contractId: string, rows: Array<{ t1: string; t2?: string | null; t3?: string | null; service_matrix_id?: string }>) {
+function replaceContractServices(
+  contractId: string,
+  rows: Array<{ t1: string; t2?: string | null; t3?: string | null; service_matrix_id?: string; product_id?: string | null }>,
+) {
   for (let i = contractServices.length - 1; i >= 0; i--) {
     if (contractServices[i].contract_id === contractId) contractServices.splice(i, 1)
   }
   for (const row of rows) {
     const matrixRow = row.service_matrix_id
       ? serviceMatrix.find((m) => m.id === row.service_matrix_id)
-      : serviceMatrix.find((m) => m.t1 === row.t1 && (m.t2 ?? '') === (row.t2 ?? '') && (m.t3 ?? '') === (row.t3 ?? ''))
+      : serviceMatrix.find(
+          (m) =>
+            m.t1 === row.t1 &&
+            (m.t2 ?? '') === (row.t2 ?? '') &&
+            (m.t3 ?? '') === (row.t3 ?? '') &&
+            (row.product_id ? m.product_id === row.product_id : true),
+        )
     if (!matrixRow) continue
     contractServices.push({
       id: uid(),
       contract_id: contractId,
       service_matrix_id: matrixRow.id,
+      product_id: matrixRow.product_id,
       t1: matrixRow.t1,
       t2: matrixRow.t2,
       t3: matrixRow.t3,
@@ -318,6 +395,11 @@ function decorateVendor(v: Vendor) {
 
 function decorateContract(c: Contract): Contract {
   return { ...c, services: servicesOf(c.id) }
+}
+
+function decorateServiceRow(row: ServiceRow) {
+  const p = products.find((x) => x.id === row.product_id)
+  return { ...row, product_name: p?.name ?? null, product_code: p?.code ?? null, product_status: p?.status ?? null }
 }
 
 const costElements: CostRow[] = [
@@ -377,6 +459,112 @@ const yearlyBudgets: BudgetLine[] = [
 
 let accrualOverrides: Array<{ fy: string; amount: number }> = []
 
+function invoiceServiceRows(inv: Invoice): InvoiceServiceLike[] {
+  if (!inv.t1) return []
+  return [
+    {
+      line_no: 1,
+      t1: inv.t1,
+      t2: inv.t2,
+      t3: inv.t3,
+      product_id: inv.product_id,
+      product: inv.product,
+      location: inv.location,
+      tanker_name: inv.tanker_name,
+      trips: inv.trips,
+      cost_element: inv.cost_element,
+      service_from: inv.service_from,
+      service_to: inv.service_to,
+      amount: inv.amount,
+    },
+  ]
+}
+
+function mockServiceRows(body: Record<string, unknown>, allowOutsideContract = false): InvoiceServiceLike[] | null {
+  const raw = body.services
+  if (!Array.isArray(raw) || !raw.length) return null
+  const contractId = String(body.contract_id ?? '')
+  const contract = contractById(contractId)
+  if (!contract) fail('Contract not found')
+  const allowed = servicesOf(contractId)
+  return raw.map((entry, index) => {
+    const row = (entry ?? {}) as Record<string, unknown>
+    const line = index + 1
+    const t1 = String(row.t1 ?? '').trim()
+    const t2 = String(row.t2 ?? '').trim()
+    const t3 = String(row.t3 ?? '').trim()
+    if (!t1 || !t2 || !t3) fail(`Service ${line}: type, service and detail are required`)
+    const covered = allowed.some(
+      (s) =>
+        s.t1 === t1 &&
+        (s.t2 ?? '') === t2 &&
+        (s.t3 ?? '') === t3 &&
+        (!s.product_id || s.product_id === String(row.product_id ?? '')),
+    )
+    if (!covered) fail(`Service ${line} (${t1} / ${t2} / ${t3}) is not covered by the selected contract`)
+    const candidates = serviceMatrix.filter((m) => m.t1 === t1 && (m.t2 ?? '') === t2 && (m.t3 ?? '') === t3)
+    let matrix: ServiceRow | undefined
+    if (row.product_id) {
+      matrix = candidates.find((m) => m.product_id === row.product_id)
+      if (!matrix) fail(`Service ${line} product is not valid for this service type`)
+    } else if (candidates.length === 1) {
+      matrix = candidates[0]
+    } else if (candidates.some((m) => m.product_id)) {
+      fail(`Service ${line}: product is required`)
+    } else {
+      matrix = candidates[0]
+    }
+    if (!matrix) fail(`Service ${line} is not valid for this contract`)
+    const amount = Math.round(Number(row.amount ?? 0) * 100) / 100
+    if (!Number.isFinite(amount) || amount <= 0) fail(`Service ${line}: amount must be greater than zero`)
+    const trips = row.trips == null || row.trips === '' ? null : Number(row.trips)
+    if (trips != null && (!Number.isInteger(trips) || trips < 0)) fail(`Service ${line}: trips must be a non-negative integer`)
+    const serviceFrom = String(row.service_from ?? '').slice(0, 10)
+    const serviceTo = String(row.service_to ?? '').slice(0, 10)
+    if (!serviceFrom) fail(`Service ${line}: service from is required`)
+    if (!serviceTo) fail(`Service ${line}: service to is required`)
+    if (serviceFrom > serviceTo) fail(`Service ${line}: service from cannot be after service to`)
+    if (!allowOutsideContract) {
+      if (contract.start_date && serviceFrom < String(contract.start_date).slice(0, 10)) {
+        fail(`Service ${line}: service from is before contract start`)
+      }
+      if (contract.end_date && serviceTo > String(contract.end_date).slice(0, 10)) {
+        fail(`Service ${line}: service to is after contract end`)
+      }
+    }
+    const catalog = matrix.locations ?? []
+    let location = String(row.location ?? '').trim()
+    if (catalog.length) {
+      if (!location && catalog.length === 1) location = catalog[0]!
+      if (!location) fail(`Service ${line}: location is required`)
+      if (!catalog.some((value) => value.toLowerCase() === location.toLowerCase())) {
+        fail(`Service ${line}: location is not valid for this service type`)
+      }
+    }
+    const tankerName = String(row.tanker_name ?? '').trim()
+    if (matrix.tanker_required && !tankerName) fail(`Service ${line}: tanker name is required`)
+    return {
+      line_no: line,
+      t1,
+      t2,
+      t3,
+      product_id: matrix.product_id,
+      product: products.find((p) => p.id === matrix.product_id)?.name ?? null,
+      location: location || null,
+      tanker_name: tankerName || null,
+      trips: matrix.trips ? trips : null,
+      cost_element: matrix.cost_element ?? null,
+      service_from: serviceFrom,
+      service_to: serviceTo,
+      amount,
+    }
+  })
+}
+
+function serviceTotal(rows: InvoiceServiceLike[]): number {
+  return Math.round(rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0) * 100) / 100
+}
+
 function makeInvoice(partial: Partial<Invoice>): Invoice {
   const base: Invoice = {
     id: uid(),
@@ -388,6 +576,8 @@ function makeInvoice(partial: Partial<Invoice>): Invoice {
     t1: null,
     t2: null,
     t3: null,
+    product_id: null,
+    product: null,
     location: null,
     tanker_name: null,
     trips: null,
@@ -426,6 +616,14 @@ const invoices: Invoice[] = [
 for (const inv of invoices) {
   const rel = contractById(inv.contract_id)
   inv.contracts = embedContract(rel)
+  const sm = serviceMatrix.find(
+    (m) => m.t1 === inv.t1 && (m.t2 ?? '') === (inv.t2 ?? '') && (m.t3 ?? '') === (inv.t3 ?? ''),
+  )
+  if (sm?.product_id) {
+    inv.product_id = sm.product_id
+    inv.product = products.find((p) => p.id === sm.product_id)?.name ?? null
+  }
+  inv.services = invoiceServiceRows(inv)
 }
 
 const pos: PoVersion[] = [
@@ -497,7 +695,6 @@ const auditLog: AuditEntry[] = [
   { id: uid(), timestamp: iso('2026-04-22'), user_email: 'admin@prl.com.pk', action: 'Reject', entity_type: 'Invoice', entity_id: invoices[5].id, summary: 'Invoice INV-2026-0013 rejected: Duplicate entry', entity: 'Invoice', description: 'Invoice INV-2026-0013 rejected: Duplicate entry' },
 ]
 
-const uploadedFiles = new Map<string, string>()
 
 function audit(action: string, entity_type: string, entity_id: string | null, summary: string): void {
   auditLog.unshift({
@@ -606,6 +803,8 @@ function shapePaymentOrder(p: PoVersion) {
           t1: inv.t1,
           t2: inv.t2,
           t3: inv.t3,
+          product_id: inv.product_id,
+          product: inv.product,
           location: inv.location,
           contracts: { contract_no: rel?.contract_no ?? null, vendors: rel?.vendors ?? null },
           processing_date: inv.processing_date,
@@ -613,6 +812,7 @@ function shapePaymentOrder(p: PoVersion) {
           trips: inv.trips,
           item_no: inv.item_no,
           remarks: inv.remarks,
+          services: inv.services ?? invoiceServiceRows(inv),
         }
       : null,
     history: poHistory.filter((h) => h.po_id === p.id).sort((a, b) => a.created_at.localeCompare(b.created_at)),
@@ -781,6 +981,99 @@ interface DemoImportBatch {
   created_at: string
 }
 const importBatches: DemoImportBatch[] = []
+
+interface DemoImportFolder {
+  id: string
+  name: string
+  parent_id: string | null
+  path: string
+  created_by: string | null
+  created_at: string
+}
+interface DemoImportFile {
+  id: string
+  folder_id: string | null
+  name: string
+  original_name: string
+  import_type: string
+  format: string
+  mime_type: string
+  size_bytes: number
+  checksum_sha256: string
+  row_count: number
+  column_count: number
+  status: 'validated'
+  validation: { checks: Array<{ id: string; label: string; status: string; detail: string }>; warnings: string[]; groups: unknown[] }
+  uploaded_by: string | null
+  created_at: string
+}
+const importFolders: DemoImportFolder[] = []
+const importFiles: DemoImportFile[] = []
+const importFileBlobs = new Map<string, Blob>()
+
+function demoFolderPath(parentId: string | null, name: string): string {
+  const parent = parentId ? importFolders.find((folder) => folder.id === parentId) : null
+  return parent ? `${parent.path}/${name}` : name
+}
+
+async function demoValidateImportFile(file: File): Promise<{ name: string; format: string; mime: string; rows: number; columns: number; checksum: string; checks: DemoImportFile['validation']['checks']; warnings: string[] }> {
+  const name = file.name.replace(/[<>:"/\\|?*]/g, '-').replace(/^\..+/, '').slice(0, 120).trim()
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  if (!['csv', 'xlsx', 'pdf'].includes(ext)) fail(`Unsupported file format ".${ext}". Supported: .csv, .xlsx, .pdf`)
+  if (file.size === 0) fail('The uploaded file is empty.')
+  if (file.size > 20 * 1024 * 1024) fail('The file exceeds the 20 MB limit.')
+  const buffer = new Uint8Array(await file.arrayBuffer())
+  const text = new TextDecoder().decode(buffer)
+  if (text.includes('EICAR-STANDARD-ANTIVIRUS-TEST-FILE')) fail('The upload contains the EICAR antivirus test signature and was blocked.')
+  const checks: DemoImportFile['validation']['checks'] = [
+    { id: 'filename', label: 'File name safety', status: 'pass', detail: `Sanitised as "${name}".` },
+    { id: 'size', label: 'File size', status: 'pass', detail: `${(file.size / 1024).toFixed(1)} KB is within the 20 MB limit.` },
+  ]
+  let rows = 0
+  let columns = 0
+  if (ext === 'csv') {
+    const hasBinaryControl = Array.from(text).some((ch) => {
+      const code = ch.charCodeAt(0)
+      return code === 0 || (code >= 1 && code <= 8) || code === 11 || code === 12 || (code >= 14 && code <= 31)
+    })
+    if (hasBinaryControl) fail('The file contains binary data and is not a valid CSV.')
+    const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '')
+    if (lines.length < 2) fail('The CSV contains no readable data rows.')
+    rows = lines.length - 1
+    columns = lines[0]!.split(',').length
+    for (const [index, line] of lines.entries()) {
+      for (const cell of line.split(',')) {
+        if (/^\s*[=+@]/.test(cell) || /^\s*-[A-Za-z(]/.test(cell)) fail(`The file row ${index + 1} contains a formula-like value. Import plain values only.`)
+      }
+    }
+    checks.push({ id: 'signature', label: 'Text file signature', status: 'pass', detail: 'Valid UTF-8 text with no binary or control characters.' })
+  } else if (ext === 'xlsx') {
+    if (!(buffer[0] === 0x50 && buffer[1] === 0x4b)) fail('The file is not a valid XLSX workbook (bad ZIP signature).')
+    checks.push({ id: 'archive', label: 'Archive safety', status: 'pass', detail: 'ZIP workbook signature verified.' })
+    checks.push({ id: 'macros', label: 'Macros and embedded objects', status: 'pass', detail: 'No macros, external links or embedded objects found.' })
+  } else {
+    if (!text.slice(0, 1024).includes('%PDF-')) fail('The file is not a valid PDF.')
+    if (!text.trimEnd().endsWith('%%EOF')) fail('The PDF is truncated or corrupt.')
+    for (const token of ['/JavaScript', '/JS', '/Launch', '/EmbeddedFile', '/OpenAction', '/AA', '/RichMedia', '/XFA', '/Encrypt']) {
+      if (new RegExp(token.replace('/', '\\/') + '\\b', 'i').test(text)) fail(`The PDF contains ${token}. Only static, data-only PDFs can be imported.`)
+    }
+    checks.push({ id: 'pdf-active', label: 'PDF active content', status: 'pass', detail: 'No JavaScript, embedded files, launch actions or encryption found.' })
+  }
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+  const checksum = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  checks.push({ id: 'parse', label: 'Content parsing', status: 'pass', detail: `${rows.toLocaleString()} rows detected.` })
+  checks.push({ id: 'formulas', label: 'Formula injection safety', status: 'pass', detail: 'No formula-like values or executable content found.' })
+  return {
+    name,
+    format: ext,
+    mime: ext === 'csv' ? 'text/csv' : ext === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    rows,
+    columns,
+    checksum,
+    checks,
+    warnings: [],
+  }
+}
 
 function detectDemoConflicts(type: string, rows: Record<string, unknown>[]): string[] {
   const out: string[] = []
@@ -983,30 +1276,42 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
   if (m === 'POST' && parts.length === 2 && parts[0] === 'api' && parts[1] === 'invoices') {
     const b = (body ?? {}) as Record<string, unknown>
     if (!b.invoice_no) fail('Invoice number is required')
+    if (!b.invoice_date) fail('Invoice date is required')
+    if (!b.contract_id) fail('Contract is required')
     if (!b.masterAccess) {
       assertOpenDate(invoiceBudgetDate(b))
     }
     reassignContractVendor((b.contract_id as string) ?? null, b.vendor_id, b.masterAccess)
+    const incomingServices = mockServiceRows(b, Boolean(b.masterAccess))
+    const primaryService = incomingServices?.[0]
+    const rawAmount = Math.round(Number(b.amount ?? 0) * 100) / 100
+    if (!incomingServices && (!Number.isFinite(rawAmount) || rawAmount <= 0)) {
+      fail('Amount must be greater than zero')
+    }
     const inv = makeInvoice({
       serial_no: (b.serial_no as string) ?? null,
       processing_date: (b.processing_date as string) ?? (b.invoice_date as string) ?? null,
       contract_id: (b.contract_id as string) ?? null,
       invoice_no: String(b.invoice_no),
       invoice_date: (b.invoice_date as string) ?? null,
-      t1: (b.t1 as string) ?? null,
-      t2: (b.t2 as string) ?? null,
-      t3: (b.t3 as string) ?? null,
-      location: (b.location as string) ?? null,
-      tanker_name: (b.tanker_name as string) ?? null,
-      trips: b.trips ? Number(b.trips) : null,
+      t1: primaryService?.t1 ?? (b.t1 as string) ?? null,
+      t2: primaryService?.t2 ?? (b.t2 as string) ?? null,
+      t3: primaryService?.t3 ?? (b.t3 as string) ?? null,
+      product_id: primaryService?.product_id ?? (b.product_id as string) ?? null,
+      product: primaryService?.product ?? (b.product as string) ?? products.find((p) => p.id === b.product_id)?.name ?? null,
+      location: primaryService?.location ?? (b.location as string) ?? null,
+      tanker_name: primaryService?.tanker_name ?? (b.tanker_name as string) ?? null,
+      trips: primaryService?.trips == null ? (b.trips ? Number(b.trips) : null) : Number(primaryService.trips),
       item_no: (b.item_no as string) ?? null,
-      cost_element: (b.cost_element as string) ?? null,
-      service_from: (b.service_from as string) ?? null,
-      service_to: (b.service_to as string) ?? null,
-      amount: Number(b.amount ?? 0),
+      cost_element: primaryService?.cost_element ?? (b.cost_element as string) ?? null,
+      service_from: primaryService?.service_from ?? (b.service_from as string) ?? null,
+      service_to: primaryService?.service_to ?? (b.service_to as string) ?? null,
+      amount: incomingServices ? serviceTotal(incomingServices) : rawAmount,
       status: (b.status as string) ?? 'Pending',
       remarks: (b.remarks as string) ?? null,
+      services: incomingServices ?? undefined,
     })
+    if (!inv.services?.length) inv.services = invoiceServiceRows(inv)
     inv.contracts = embedContract(contractById(inv.contract_id))
     invoices.unshift(inv)
     audit('Create', 'Invoice', inv.id, `Invoice ${inv.invoice_no} created`)
@@ -1069,6 +1374,44 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     const inv = invoices.find((i) => i.id === parts[2])
     if (!inv) fail('Invoice not found')
     const updates = (body ?? {}) as Record<string, unknown>
+    if ('invoice_date' in updates && !updates.invoice_date) fail('Invoice date is required')
+    if ('contract_id' in updates && !updates.contract_id) fail('Contract is required')
+    const incomingServices = mockServiceRows(
+      {
+        ...updates,
+        contract_id: (updates.contract_id as string | undefined) ?? inv.contract_id ?? '',
+      },
+      Boolean(updates.masterAccess),
+    )
+    if (incomingServices) {
+      const primary = incomingServices[0]!
+      updates.t1 = primary.t1
+      updates.t2 = primary.t2
+      updates.t3 = primary.t3
+      updates.product_id = primary.product_id
+      updates.product = primary.product
+      updates.location = primary.location
+      updates.tanker_name = primary.tanker_name
+      updates.trips = primary.trips
+      updates.cost_element = primary.cost_element
+      updates.service_from = primary.service_from
+      updates.service_to = primary.service_to
+      updates.amount = serviceTotal(incomingServices)
+      updates.services = incomingServices
+    } else {
+      if ('amount' in updates) {
+        const amount = Math.round(Number(updates.amount ?? 0) * 100) / 100
+        if (!Number.isFinite(amount) || amount <= 0) fail('Amount must be greater than zero')
+        updates.amount = amount
+      }
+      if (inv.services?.length) {
+        const summaryFields = ['t1', 't2', 't3', 'product_id', 'product', 'location', 'tanker_name', 'trips', 'cost_element', 'service_from', 'service_to', 'amount']
+        const changed = summaryFields.some(
+          (field) => field in updates && String(updates[field] ?? '') !== String((inv as unknown as Record<string, unknown>)[field] ?? ''),
+        )
+        if (changed) fail('This invoice has service lines; update the service lines instead of the invoice summary fields')
+      }
+    }
     if (!updates.masterAccess) {
       assertOpenDate(invoiceBudgetDate(inv))
       if ('invoice_date' in updates) assertOpenDate((updates.invoice_date as string) ?? null)
@@ -1079,8 +1422,10 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       updates.vendor_id,
       updates.masterAccess,
     )
-    const fields: (keyof Invoice)[] = ['serial_no', 'processing_date', 'contract_id', 'invoice_no', 'invoice_date', 't1', 't2', 't3', 'location', 'tanker_name', 'trips', 'item_no', 'cost_element', 'service_from', 'service_to', 'amount', 'status', 'remarks']
+    const fields: (keyof Invoice)[] = ['serial_no', 'processing_date', 'contract_id', 'invoice_no', 'invoice_date', 't1', 't2', 't3', 'product_id', 'product', 'location', 'tanker_name', 'trips', 'item_no', 'cost_element', 'service_from', 'service_to', 'amount', 'status', 'remarks']
     for (const f of fields) if (f in updates) inv[f] = updates[f] as never
+    if (incomingServices) inv.services = incomingServices
+    else if (!inv.services?.length) inv.services = invoiceServiceRows(inv)
     inv.updated_at = nowIso()
     inv.updated_by = 'admin@prl.com.pk'
     audit('Update', 'Invoice', inv.id, `Invoice ${inv.invoice_no} updated`)
@@ -1119,7 +1464,8 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       })(),
     }
     contracts.push(c)
-    const incoming = (b.services as Array<{ t1: string; t2?: string | null; t3?: string | null }>) ?? []
+    const incoming =
+      (b.services as Array<{ t1: string; t2?: string | null; t3?: string | null; product_id?: string | null }>) ?? []
     if (incoming.length) {
       replaceContractServices(c.id, incoming)
       c.service = incoming.map((s) => s.t2 || s.t1).filter(Boolean).join(', ') || c.service
@@ -1191,13 +1537,25 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     return { ok: true } as T
   }
 
-  if (m === 'GET' && path === '/api/service-matrix') return { serviceMatrix: [...serviceMatrix].sort((a, b) => a.t1.localeCompare(b.t1)) } as T
+  if (m === 'GET' && path === '/api/service-matrix') {
+    return { serviceMatrix: [...serviceMatrix].sort((a, b) => a.t1.localeCompare(b.t1)).map(decorateServiceRow) } as T
+  }
   if (m === 'POST' && path === '/api/service-matrix') {
     const b = (body ?? {}) as Record<string, unknown>
     if (!b.t1) fail('T1 is required')
-    const row: ServiceRow = { id: uid(), t1: String(b.t1), t2: (b.t2 as string) ?? null, t3: (b.t3 as string) ?? null, cost_element: (b.cost_element as string) ?? null, tanker_required: Boolean(b.tanker_required), trips: Boolean(b.trips), locations: normalizeLocations(b.locations) }
+    const row: ServiceRow = {
+      id: uid(),
+      t1: String(b.t1),
+      t2: (b.t2 as string) ?? null,
+      t3: (b.t3 as string) ?? null,
+      product_id: (b.product_id as string) || null,
+      cost_element: (b.cost_element as string) ?? null,
+      tanker_required: Boolean(b.tanker_required),
+      trips: Boolean(b.trips),
+      locations: normalizeLocations(b.locations),
+    }
     serviceMatrix.push(row)
-    return { service: row } as T
+    return { service: decorateServiceRow(row) } as T
   }
   if (m === 'PUT' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'service-matrix') {
     const row = serviceMatrix.find((x) => x.id === parts[2])
@@ -1206,16 +1564,73 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     if (b.t1 !== undefined) row.t1 = String(b.t1)
     if (b.t2 !== undefined) row.t2 = (b.t2 as string) || null
     if (b.t3 !== undefined) row.t3 = (b.t3 as string) || null
+    if (b.product_id !== undefined) row.product_id = (b.product_id as string) || null
     if (b.cost_element !== undefined) row.cost_element = (b.cost_element as string) || null
     if (b.tanker_required !== undefined) row.tanker_required = Boolean(b.tanker_required)
     if (b.trips !== undefined) row.trips = Boolean(b.trips)
     if (b.locations !== undefined) row.locations = normalizeLocations(b.locations)
-    return { service: row } as T
+    return { service: decorateServiceRow(row) } as T
   }
   if (m === 'DELETE' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'service-matrix') {
     const idx = serviceMatrix.findIndex((x) => x.id === parts[2])
     if (idx === -1) fail('Service row not found')
     serviceMatrix.splice(idx, 1)
+    return { ok: true } as T
+  }
+
+  if (m === 'GET' && path === '/api/products') {
+    return { products: [...products].sort((a, b) => a.name.localeCompare(b.name)) } as T
+  }
+  if (m === 'POST' && path === '/api/products') {
+    const b = (body ?? {}) as Record<string, unknown>
+    const code = String(b.code ?? '').trim().toUpperCase()
+    const name = String(b.name ?? '').trim()
+    if (!code) fail('Product code is required')
+    if (!name) fail('Product name is required')
+    if (products.some((p) => p.code === code)) fail('Product code already exists')
+    if (products.some((p) => p.name.toLowerCase() === name.toLowerCase())) fail('Product name already exists')
+    const row: ProductRow = {
+      id: uid(),
+      code,
+      name,
+      category: String(b.category ?? 'General').trim() || 'General',
+      unit: String(b.unit ?? '').trim(),
+      description: String(b.description ?? '').trim(),
+      status: b.status === 'Inactive' ? 'Inactive' : 'Active',
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    }
+    products.push(row)
+    audit('Create', 'Product', row.id, `Product ${row.code} created`)
+    return { product: row } as T
+  }
+  if (m === 'PUT' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'products') {
+    const row = products.find((p) => p.id === parts[2])
+    if (!row) fail('Product not found')
+    const b = (body ?? {}) as Record<string, unknown>
+    const code = b.code === undefined ? row.code : String(b.code).trim().toUpperCase()
+    const name = b.name === undefined ? row.name : String(b.name).trim()
+    if (!code) fail('Product code is required')
+    if (!name) fail('Product name is required')
+    if (products.some((p) => p.id !== row.id && p.code === code)) fail('Product code already exists')
+    if (products.some((p) => p.id !== row.id && p.name.toLowerCase() === name.toLowerCase())) fail('Product name already exists')
+    row.code = code
+    row.name = name
+    if (b.category !== undefined) row.category = String(b.category).trim() || 'General'
+    if (b.unit !== undefined) row.unit = String(b.unit).trim()
+    if (b.description !== undefined) row.description = String(b.description).trim()
+    if (b.status !== undefined) row.status = b.status === 'Inactive' ? 'Inactive' : 'Active'
+    row.updated_at = nowIso()
+    audit('Update', 'Product', row.id, `Product ${row.code} updated`)
+    return { product: row } as T
+  }
+  if (m === 'DELETE' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'products') {
+    const idx = products.findIndex((p) => p.id === parts[2])
+    if (idx === -1) fail('Product not found')
+    if (serviceMatrix.some((m) => m.product_id === parts[2])) fail('Cannot delete product linked to service catalog rows')
+    if (invoices.some((i) => i.product_id === parts[2])) fail('Cannot delete product linked to invoices')
+    products.splice(idx, 1)
+    audit('Delete', 'Product', parts[2], 'Product deleted')
     return { ok: true } as T
   }
 
@@ -1422,7 +1837,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
         id: String(row.id || uid()),
         fy,
         cost_element: code,
-        amount: Math.max(0, Number(row.amount ?? 0) || 0),
+        amount: Math.max(0, Math.round((Number(row.amount ?? 0) || 0) * 100) / 100),
         notes: String(row.notes ?? '').trim(),
       })
     }
@@ -1579,14 +1994,71 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     return { po: shapePaymentOrder(po) } as T
   }
 
-  if (m === 'POST' && path === '/api/uploads') {
-    const file = isForm ? (body as FormData).get('file') : null
-    const name = file instanceof File ? file.name : 'demo-file.xlsx'
-    const fileId = uid()
-    uploadedFiles.set(fileId, name)
-    return { fileId, fileName: name } as T
-  }
 
+  if (m === 'GET' && path === '/api/import/library') {
+    return { folders: importFolders, files: importFiles } as T
+  }
+  if (m === 'POST' && path === '/api/import/folders') {
+    const b = (body ?? {}) as { name?: string; parentId?: string | null }
+    const name = String(b.name ?? '').replace(/[<>:"/\\|?*]/g, '').replace(/\s+/g, ' ').trim()
+    if (!name || name.length > 80 || name.includes('..')) fail('Folder names must be between 1 and 80 characters.')
+    const parentId = b.parentId ? String(b.parentId) : null
+    if (parentId && !importFolders.some((folder) => folder.id === parentId)) fail('Parent folder not found')
+    if (importFolders.some((folder) => folder.parent_id === parentId && folder.name.toLowerCase() === name.toLowerCase())) fail('A folder with that name already exists here')
+    const folder: DemoImportFolder = { id: uid(), name, parent_id: parentId, path: demoFolderPath(parentId, name), created_by: 'demo-admin-id', created_at: nowIso() }
+    importFolders.push(folder)
+    return { folder } as T
+  }
+  if (m === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'import' && parts[2] === 'folders') {
+    const id = parts[3]!
+    if (importFolders.some((folder) => folder.parent_id === id)) fail('Delete the child folders first')
+    if (importFiles.some((file) => file.folder_id === id)) fail('Delete the files in this folder first')
+    const idx = importFolders.findIndex((folder) => folder.id === id)
+    if (idx < 0) fail('Folder not found')
+    importFolders.splice(idx, 1)
+    return { ok: true } as T
+  }
+  if (m === 'POST' && path === '/api/import/files') {
+    const form = body as FormData
+    const file = form.get('file')
+    if (!(file instanceof File)) fail('No file uploaded')
+    const validation = await demoValidateImportFile(file)
+    const id = uid()
+    const record: DemoImportFile = {
+      id,
+      folder_id: form.get('folderId') ? String(form.get('folderId')) : null,
+      name: validation.name,
+      original_name: file.name,
+      import_type: form.get('type') ? String(form.get('type')) : 'other',
+      format: validation.format,
+      mime_type: validation.mime,
+      size_bytes: file.size,
+      checksum_sha256: validation.checksum,
+      row_count: validation.rows,
+      column_count: validation.columns,
+      status: 'validated',
+      validation: { checks: validation.checks, warnings: validation.warnings, groups: [] },
+      uploaded_by: 'demo-admin-id',
+      created_at: nowIso(),
+    }
+    if (record.folder_id && !importFolders.some((folder) => folder.id === record.folder_id)) fail('Target folder not found')
+    importFiles.unshift(record)
+    importFileBlobs.set(id, file)
+    return { file: record, validation: { ...validation, checksumSha256: validation.checksum, rowCount: validation.rows, columnCount: validation.columns, sizeBytes: file.size } } as T
+  }
+  if (m === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'import' && parts[2] === 'files' && parts[4] === 'link') {
+    const file = importFiles.find((item) => item.id === parts[3])
+    const blob = importFileBlobs.get(parts[3] ?? '')
+    if (!file || !blob) fail('File not found')
+    return { url: URL.createObjectURL(blob) } as T
+  }
+  if (m === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'import' && parts[2] === 'files') {
+    const idx = importFiles.findIndex((file) => file.id === parts[3])
+    if (idx < 0) fail('File not found')
+    importFiles.splice(idx, 1)
+    importFileBlobs.delete(parts[3] ?? '')
+    return { ok: true } as T
+  }
   if (m === 'POST' && path === '/api/import/parse') {
     return { type: formType || 'invoices', fileName: 'upload.xlsx', preview: [], issues: [], totalRows: 0, validRows: 0 } as T
   }

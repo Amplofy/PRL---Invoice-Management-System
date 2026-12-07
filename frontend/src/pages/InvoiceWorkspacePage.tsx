@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api'
 import { formatMoney, formatDateTime, formatAmountWords, timeAgo } from '../lib/format'
-import { catalogLocations, contractUtilization, contractStatusLabel, isSelectableContract, matrixForContract, validateInvoice, type ContractLite, type ServiceMatrixRow, type UtilizationInvoice } from '../lib/invoice'
+import { contractUtilization, contractStatusLabel, emptyInvoiceServiceDraft, invoiceServiceDrafts, isSelectableContract, matrixForContract, serviceDraftPayload, serviceDraftTotal, validateInvoice, type ContractLite, type InvoiceServiceDraft, type InvoiceServiceLike, type ServiceMatrixRow, type UtilizationInvoice } from '../lib/invoice'
 import { emitAppEvent } from '../lib/notify'
 import { useToast } from '../components/ui/Toast'
 import GlassCard from '../components/ui/GlassCard'
@@ -27,7 +27,7 @@ import Modal from '../components/ui/Modal'
 import Button from '../components/ui/Button'
 import Tabs from '../components/ui/Tabs'
 import EmptyState from '../components/ui/EmptyState'
-import ServiceSelects from '../components/ui/ServiceSelects'
+import InvoiceServiceLines from '../components/ui/InvoiceServiceLines'
 import LockedAutoField from '../components/ui/LockedAutoField'
 import ContractSummaryPanel from '../components/ui/ContractSummaryPanel'
 import ValidationSummary from '../components/ui/ValidationSummary'
@@ -70,6 +70,8 @@ interface WorkspaceInvoice {
   t1: string | null
   t2: string | null
   t3: string | null
+  product_id?: string | null
+  product?: string | null
   location?: string | null
   tanker_name: string | null
   trips: number | null
@@ -86,6 +88,7 @@ interface WorkspaceInvoice {
   row_version?: number
   first_approved_by?: string | null
   second_approved_by?: string | null
+  services?: InvoiceServiceLike[] | null
   contracts: ContractFull | ContractFull[] | null
 }
 
@@ -154,6 +157,7 @@ export default function InvoiceWorkspacePage() {
 
   const [invoice, setInvoice] = useState<WorkspaceInvoice | null>(null)
   const [form, setForm] = useState<Record<string, string>>({})
+  const [services, setServices] = useState<InvoiceServiceDraft[]>([emptyInvoiceServiceDraft()])
   const [matrix, setMatrix] = useState<ServiceMatrixRow[]>([])
   const [allInvoices, setAllInvoices] = useState<UtilizationInvoice[]>([])
   const [contracts, setContracts] = useState<ContractFull[]>([])
@@ -180,24 +184,30 @@ export default function InvoiceWorkspacePage() {
     try {
       const invRes = await apiGet<{ invoice: WorkspaceInvoice }>(`/api/invoices/${id}`)
       const inv = invRes.invoice
+      const initialServices = invoiceServiceDrafts(inv)
+      const primary = initialServices[0] ?? emptyInvoiceServiceDraft()
+      const total = serviceDraftTotal(initialServices)
       setInvoice(inv)
+      setServices(initialServices)
       setForm({
         serial_no: inv.serial_no ?? '',
         processing_date: (inv.processing_date ?? '').slice(0, 10),
         invoice_no: inv.invoice_no ?? '',
         invoice_date: (inv.invoice_date ?? '').slice(0, 10),
         contract_id: inv.contract_id ?? '',
-        t1: inv.t1 ?? '',
-        t2: inv.t2 ?? '',
-        t3: inv.t3 ?? '',
-        location: inv.location ?? '',
-        tanker_name: inv.tanker_name ?? '',
-        trips: inv.trips?.toString() ?? '',
+        t1: primary.t1,
+        t2: primary.t2,
+        t3: primary.t3,
+        product_id: primary.product_id,
+        product: primary.product,
+        location: primary.location,
+        tanker_name: primary.tanker_name,
+        trips: primary.trips,
         item_no: inv.item_no ?? '',
-        cost_element: inv.cost_element ?? '',
-        service_from: (inv.service_from ?? '').slice(0, 10),
-        service_to: (inv.service_to ?? '').slice(0, 10),
-        amount: inv.amount?.toString() ?? '',
+        cost_element: primary.cost_element,
+        service_from: primary.service_from,
+        service_to: primary.service_to,
+        amount: total > 0 ? String(total) : '',
         remarks: inv.remarks ?? '',
         vendor_id: '',
       })
@@ -205,9 +215,7 @@ export default function InvoiceWorkspacePage() {
         apiGet<{ poVersions: PoVersionRow[] }>(`/api/invoices/${id}/po`),
         apiGet<{ auditLog: AuditEntry[] }>('/api/audit-log'),
         apiGet<{ serviceMatrix: ServiceMatrixRow[] }>('/api/service-matrix'),
-        apiGet<{ invoices: UtilizationInvoice[] }>(
-          inv.contract_id ? invoiceListPath({ contract: inv.contract_id }) : invoiceListPath(),
-        ),
+        apiGet<{ invoices: UtilizationInvoice[] }>(invoiceListPath()),
         apiGet<{ contracts: ContractFull[] }>('/api/contracts'),
         apiGet<{ settings: Array<{ key: string; value: string }> }>('/api/settings'),
         apiGet<{ vendors: Array<{ id: string; name: string }> }>('/api/vendors'),
@@ -260,7 +268,7 @@ export default function InvoiceWorkspacePage() {
         : null,
     [allInvoices, selectedContract, invoice?.id],
   )
-  const draftAmount = Number(form.amount) || 0
+  const draftAmount = serviceDraftTotal(services)
   const issues = useMemo(
     () =>
       validateInvoice(form, {
@@ -272,8 +280,9 @@ export default function InvoiceWorkspacePage() {
         maxInvoiceAmount,
         futureDateAllowed,
         relaxContractWindow: masterOn,
+        services,
       }),
-    [form, matrix, contracts, allInvoices, invoice?.id, duplicateCheck, maxInvoiceAmount, futureDateAllowed, masterOn],
+    [form, matrix, contracts, allInvoices, invoice?.id, duplicateCheck, maxInvoiceAmount, futureDateAllowed, masterOn, services],
   )
   const issueMap = useMemo(() => {
     const map: Record<string, string> = {}
@@ -288,23 +297,29 @@ export default function InvoiceWorkspacePage() {
 
   const clearForm = () => {
     if (!invoice) return
+    const rows = invoiceServiceDrafts(invoice)
+    const primary = rows[0] ?? emptyInvoiceServiceDraft()
+    const total = serviceDraftTotal(rows)
+    setServices(rows)
     setForm({
       serial_no: invoice.serial_no ?? '',
       processing_date: (invoice.processing_date ?? '').slice(0, 10),
       invoice_no: invoice.invoice_no ?? '',
       invoice_date: (invoice.invoice_date ?? '').slice(0, 10),
       contract_id: invoice.contract_id ?? '',
-      t1: invoice.t1 ?? '',
-      t2: invoice.t2 ?? '',
-      t3: invoice.t3 ?? '',
-      location: invoice.location ?? '',
-      tanker_name: invoice.tanker_name ?? '',
-      trips: invoice.trips?.toString() ?? '',
+      t1: primary.t1,
+      t2: primary.t2,
+      t3: primary.t3,
+      product_id: primary.product_id,
+      product: primary.product,
+      location: primary.location,
+      tanker_name: primary.tanker_name,
+      trips: primary.trips,
       item_no: invoice.item_no ?? '',
-      cost_element: invoice.cost_element ?? '',
-      service_from: (invoice.service_from ?? '').slice(0, 10),
-      service_to: (invoice.service_to ?? '').slice(0, 10),
-      amount: invoice.amount?.toString() ?? '',
+      cost_element: primary.cost_element,
+      service_from: primary.service_from,
+      service_to: primary.service_to,
+      amount: total > 0 ? String(total) : '',
       remarks: invoice.remarks ?? '',
       vendor_id: contracts.find((c) => c.id === invoice.contract_id)?.vendor_id ?? '',
     })
@@ -331,6 +346,8 @@ export default function InvoiceWorkspacePage() {
         t1: form.t1 || null,
         t2: form.t2 || null,
         t3: form.t3 || null,
+        product_id: form.product_id || null,
+        product: form.product || null,
         location: form.location || null,
         tanker_name: form.tanker_name || null,
         trips: form.trips ? Number(form.trips) : null,
@@ -338,7 +355,8 @@ export default function InvoiceWorkspacePage() {
         cost_element: form.cost_element || null,
         service_from: form.service_from || null,
         service_to: form.service_to || null,
-        amount: Number(form.amount) || 0,
+        amount: draftAmount,
+        services: services.map(serviceDraftPayload),
         remarks: form.remarks || null,
         row_version: invoice.row_version ?? 1,
         ...(masterOn ? { masterAccess: true } : {}),
@@ -455,30 +473,26 @@ export default function InvoiceWorkspacePage() {
   }
 
   const status = invoice.status
-  const serviceValue = {
-    t1: form.t1 ?? '',
-    t2: form.t2 ?? '',
-    t3: form.t3 ?? '',
-    location: form.location ?? '',
-    tanker_name: form.tanker_name ?? '',
-    trips: form.trips ?? '',
-    cost_element: form.cost_element ?? '',
-    service_from: form.service_from ?? '',
-    service_to: form.service_to ?? '',
+  const changeServices = (rows: InvoiceServiceDraft[]) => {
+    setServices(rows)
+    const first = rows[0] ?? emptyInvoiceServiceDraft()
+    const total = serviceDraftTotal(rows)
+    setForm((f) => ({
+      ...f,
+      t1: first.t1,
+      t2: first.t2,
+      t3: first.t3,
+      product_id: first.product_id,
+      product: first.product,
+      location: first.location,
+      tanker_name: first.tanker_name,
+      trips: first.trips,
+      cost_element: first.cost_element,
+      service_from: first.service_from,
+      service_to: first.service_to,
+      amount: total > 0 ? String(total) : '',
+    }))
   }
-  const patchService = (patch: Partial<typeof serviceValue>) =>
-    setForm((f) => {
-      const next = { ...f, ...patch }
-      const row = matrix.find(
-        (m) => m.t1 === next.t1 && (m.t2 ?? '') === next.t2 && (m.t3 ?? '') === next.t3,
-      )
-      if (row) next.cost_element = row.cost_element ?? ''
-      const locs = catalogLocations(row)
-      if (!locs.some((l) => l.toLowerCase() === (next.location ?? '').trim().toLowerCase())) {
-        next.location = locs.length === 1 ? locs[0]! : ''
-      }
-      return next
-    })
 
   return (
     <div className="space-y-5">
@@ -608,16 +622,22 @@ export default function InvoiceWorkspacePage() {
                     }))}
                     onChange={(contract_id) => {
                       const next = contracts.find((c) => c.id === contract_id)
+                      setServices([emptyInvoiceServiceDraft()])
                       setForm((f) => ({
                         ...f,
                         contract_id,
                         t1: '',
                         t2: '',
                         t3: '',
+                        product_id: '',
+                        product: '',
                         location: '',
                         tanker_name: '',
                         trips: '',
                         cost_element: '',
+                        service_from: '',
+                        service_to: '',
+                        amount: '',
                         vendor_id: next?.vendor_id ?? '',
                       }))
                     }}
@@ -638,20 +658,25 @@ export default function InvoiceWorkspacePage() {
 
             <GlassCard className="p-5">
               <div className="section-title">Service Details</div>
-              <ServiceSelects
+              <InvoiceServiceLines
+                services={services}
                 matrix={matrixForContract(matrix, selectedContract)}
                 contractId={form.contract_id}
-                value={serviceValue}
-                onChange={patchService}
+                onChange={changeServices}
                 issues={issueMap}
               />
+              {issueMap.amount && (
+                <div className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-xs font-medium text-[var(--danger)]">
+                  {issueMap.amount}
+                </div>
+              )}
             </GlassCard>
 
             <GlassCard className="p-5">
               <div className="section-title">Financial Information</div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <Field label="Amount (Rs)" required error={issueMap.amount}>
-                  <input type="number" min={0} className={`input ${issueMap.amount ? 'invalid' : ''}`} value={form.amount} onChange={set('amount')} />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label="Invoice total (Rs)" hint="Calculated from service lines">
+                  <input className="input" value={formatMoney(draftAmount, 2)} readOnly />
                 </Field>
                 <Field label="Remarks">
                   <input className="input" value={form.remarks} onChange={set('remarks')} placeholder="Optional notes for approvals and finance" />
@@ -756,7 +781,7 @@ export default function InvoiceWorkspacePage() {
                     <th>Generated At</th>
                     <th>Status</th>
                     <th className="text-right">PO / Released</th>
-                    <th className="text-right">Actions</th>
+                    <th className="text-right action-cell">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -769,10 +794,10 @@ export default function InvoiceWorkspacePage() {
                         <StatusBadge tone={poStatusTone(p.status)}>{poStatusLabel(p.status)}</StatusBadge>
                       </td>
                       <td className="text-right text-xs tabular-nums">
-                        Rs {formatMoney(poGeneratedAmount(p, invoice))}
-                        {poReleasedAmount(p) > 0 ? ` → ${formatMoney(poReleasedAmount(p))}` : ''}
+                        Rs {formatMoney(poGeneratedAmount(p, invoice), 2)}
+                        {poReleasedAmount(p) > 0 ? ` → ${formatMoney(poReleasedAmount(p), 2)}` : ''}
                       </td>
-                      <td>
+                      <td className="action-cell">
                         <div className="flex justify-end">
                           <button className="btn btn-ghost btn-sm" title="View PO" onClick={() => setViewPo(p)}>
                             <FolderOpen size={14} />

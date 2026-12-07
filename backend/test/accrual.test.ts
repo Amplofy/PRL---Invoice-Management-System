@@ -34,6 +34,22 @@ describe('accrualForFy', () => {
     assert.equal(snap.secured, 500000)
     assert.equal(snap.balance, 400000)
   })
+
+  it('rounds paise instead of leaking floating-point residue', () => {
+    const snap = accrualForFy(
+      'FY25',
+      [
+        { invoice_date: '2026-06-25', status: 'Approved', amount: 0.1 },
+        { invoice_date: '2026-06-26', status: 'Approved', amount: 0.2 },
+      ],
+      [{ status: 'Cleared', released_amount: 0.05, amount: 0.05, invoices: { invoice_date: '2026-06-01' } }],
+      null,
+    )
+    assert.equal(snap.unpaid, 0.3)
+    assert.equal(snap.consumed, 0.05)
+    assert.equal(snap.computed, 0.35)
+    assert.equal(snap.balance, 0.3)
+  })
 })
 
 describe('isBudgetIncrease', () => {
@@ -45,6 +61,11 @@ describe('isBudgetIncrease', () => {
   it('detects a raise of an existing line', () => {
     assert.equal(isBudgetIncrease(100, 150), true)
     assert.equal(isBudgetIncrease(100, 80), false)
+  })
+
+  it('compares amounts at paisa precision', () => {
+    assert.equal(isBudgetIncrease(100.004, 100), false)
+    assert.equal(isBudgetIncrease(100.004, 100.01), true)
   })
 })
 

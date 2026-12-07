@@ -40,11 +40,16 @@ export function poReleasedAmount(po: {
   status?: unknown
   released_amount?: unknown
   amount?: unknown
+  invoices?: { amount?: unknown; approved_amount?: unknown; [key: string]: unknown } | null
 } | null | undefined): number {
   if (!po) return 0
   if (String(po.status ?? '') !== PO_STATUS.Cleared) return 0
-  if (po.released_amount != null && po.released_amount !== '') return money(po.released_amount)
-  return money(po.amount)
+  // A zero release is not a valid payment; legacy rows fall back to the PO amount.
+  const released = money(po.released_amount)
+  if (released > 0) return released
+  const stored = money(po.amount)
+  if (stored > 0) return stored
+  return invoiceApprovedAmount(po.invoices ?? null)
 }
 
 export function normalizePoStatus(status: unknown): PoStatus {

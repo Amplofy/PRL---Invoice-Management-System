@@ -48,9 +48,12 @@ export interface PairConfig {
   targetUnit: 'auto' | string
 }
 
+export type KeyMode = 'smart' | 'strict'
+
 export interface VerifyOptions {
   numericTolerance: number
   dateToleranceDays: number
+  keyMode?: KeyMode
 }
 
 export interface CellResult {
@@ -62,6 +65,9 @@ export interface CellResult {
   compareNorm: string | null
   unitNote: string | null
   status: 'match' | 'mismatch'
+  delta?: number | null
+  deltaPct?: number | null
+  deltaDays?: number | null
 }
 
 export interface RowVerify {
@@ -95,6 +101,22 @@ export interface HealSuggestion {
 
 const NUMBER_LIKE = /^-?[\d,]+(\.\d+)?([a-z°"']{0,6})?$/i
 
+const NUMERIC_KEY_TOLERANCE = 0.01
+
+/**
+ * Smart keys tolerate formatting differences (INV-001 vs INV 001, case,
+ * punctuation) while strict keys only trim and collapse whitespace.
+ */
+export function normalizeKey(value: unknown, mode: KeyMode = 'smart'): string {
+  const raw = String(value ?? '').trim()
+  if (mode === 'strict') return raw.toLowerCase().replace(/\s+/g, ' ')
+  return raw.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+function compositeKey(row: Record<string, unknown>, cols: string[], mode: KeyMode): string {
+  return cols.map((col) => normalizeKey(row[col], mode)).join('|')
+}
+
 export function parseNumberLoose(raw: unknown): number | null {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
   const s = String(raw ?? '').trim()
@@ -103,9 +125,13 @@ export function parseNumberLoose(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+const NUMERIC_DATE = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T].*)?$/
+const NAMED_DATE =
+  /^(?:\d{1,2}[-/. ]+[A-Za-z]{3,9}[-/. ]+\d{2,4}|[A-Za-z]{3,9}[-/. ]+\d{1,2},?[-/. ]+\d{2,4}|[A-Za-z]{3,9}[-/. ]+\d{4})$/
+
 export function parseDateLoose(raw: unknown): number | null {
   const s = String(raw ?? '').trim()
-  if (!s) return null
+  if (!s || (!NUMERIC_DATE.test(s) && !NAMED_DATE.test(s))) return null
   const ms = Date.parse(s)
   return Number.isNaN(ms) ? null : ms
 }
@@ -131,8 +157,13 @@ export function profileFile(rows: Record<string, unknown>[], columns: string[]):
       if (parseDateLoose(v) !== null && /[-/:]/.test(String(v))) dates++
     }
     const n = vals.length
+    const dateHeader = /date|period|month|year|day/i.test(name)
     const kind: ValueKind =
-      n > 0 && numbers >= Math.ceil(n * 0.7) ? 'number' : n > 0 && dates >= Math.ceil(n * 0.7) ? 'date' : 'text'
+      n > 0 && numbers >= Math.ceil(n * 0.7)
+        ? 'number'
+        : n > 0 && dates >= Math.ceil(n * 0.7) && (dateHeader || !isIdLike(name))
+          ? 'date'
+          : 'text'
     const all = rows.map((r) => String(r[name] ?? '').trim()).filter(Boolean)
     const unit =
       kind === 'number' && all.length > 0
@@ -276,6 +307,7 @@ export function keyCandidates(
   compareRows: Record<string, unknown>[],
   baseProfile: FileProfile,
   compareProfile: FileProfile,
+  keyMode: KeyMode = 'smart',
 ): KeyCandidate[] {
   const out: KeyCandidate[] = []
   const baseCols = baseProfile.columns
@@ -287,13 +319,16 @@ export function keyCandidates(
     for (const cr of compareRows) {
       const k = cf(cr)
       if (k === null || k === '') continue
-      index.set(String(k).toLowerCase(), (index.get(String(k).toLowerCase()) ?? 0) + 1)
+      const normalized = normalizeKey(k, keyMode)
+      if (!normalized) continue
+      index.set(normalized, (index.get(normalized) ?? 0) + 1)
     }
     let hit = 0
     for (const br of baseRows) {
       const k = fn(br)
       if (k === null || k === '') continue
-      if (index.has(String(k).toLowerCase())) hit++
+      const normalized = normalizeKey(k, keyMode)
+      if (normalized && index.has(normalized)) hit++
     }
     return hit / baseRows.length
   }
@@ -317,7 +352,7 @@ export function keyCandidates(
     for (const br of baseRows.slice(0, 200)) {
       const bn = parseNumberLoose(br[bc])
       if (bn === null) continue
-      if (cNums.some((cn) => Math.abs(cn - bn) <= Math.max(Math.abs(bn) * 0.01, 1e-9))) hit++
+      if (cNums.some((cn) => Math.abs(cn - bn) <= Math.max(Math.abs(bn) * NUMERIC_KEY_TOLERANCE, 1e-9))) hit++
     }
     return hit / Math.min(baseRows.length, 200)
   }
@@ -369,8 +404,8 @@ export function keyCandidates(
           if (c1.name === c2.name) continue
           if (headerScore(b2.name, c2.name) < 0.5) continue
           const rate = rateOf(
-            (r) => [b1, b2].map((c) => String(r[c.name] ?? '').trim().toLowerCase()).join('¦'),
-            (r) => [c1, c2].map((c) => String(r[c.name] ?? '').trim().toLowerCase()).join('¦'),
+            (r) => compositeKey(r, [b1.name, b2.name], keyMode),
+            (r) => compositeKey(r, [c1.name, c2.name], keyMode),
           )
           if (rate > 0.05) {
             out.push({
@@ -406,6 +441,7 @@ function matchRows(
   baseRows: Record<string, unknown>[],
   compareRows: Record<string, unknown>[],
   candidate: KeyCandidate,
+  keyMode: KeyMode = 'smart',
 ): RowMatch[] {
   const matches: RowMatch[] = []
 
@@ -447,7 +483,7 @@ function matchRows(
           if (!best || Math.abs(cur.num - bn) < Math.abs(best.num - bn)) best = cur
         }
       }
-      const ok = best !== null && !used.has(best.i) && Math.abs(best.num - bn) <= Math.max(Math.abs(bn) * 0.01, 1e-9)
+      const ok = best !== null && !used.has(best.i) && Math.abs(best.num - bn) <= Math.max(Math.abs(bn) * NUMERIC_KEY_TOLERANCE, 1e-9)
       if (ok && best) used.add(best.i)
       matches.push({ baseIdx: bi, compareIdx: ok && best ? best.i : null, key, score: ok ? 1 : 0 })
     })
@@ -482,14 +518,14 @@ function matchRows(
   // exact / composite
   const index = new Map<string, number[]>()
   compareRows.forEach((cr, i) => {
-    const k = candidate.compareCols.map((c) => String(cr[c] ?? '').trim().toLowerCase()).join('¦')
+    const k = compositeKey(cr, candidate.compareCols, keyMode)
     if (!k) return
     const list = index.get(k) ?? []
     list.push(i)
     index.set(k, list)
   })
   baseRows.forEach((br, bi) => {
-    const k = candidate.baseCols.map((c) => String(br[c] ?? '').trim().toLowerCase()).join('¦')
+    const k = compositeKey(br, candidate.baseCols, keyMode)
     const hit = index.get(k)
     const idx = hit?.shift()
     matches.push({ baseIdx: bi, compareIdx: idx ?? null, key: keyOf(br, candidate.baseCols), score: idx !== undefined ? 1 : 0 })
@@ -507,6 +543,7 @@ export function customCandidate(
   strategy: MatchStrategy,
   baseCols: string[],
   compareCols: string[],
+  keyMode: KeyMode = 'smart',
 ): KeyCandidate {
   const id = `custom:${strategy}:${baseCols.join('+')}|${compareCols.join('+')}`
   const cand: KeyCandidate = {
@@ -517,7 +554,7 @@ export function customCandidate(
     matchRate: 0,
     score: 2,
   }
-  const matches = matchRows(baseRows, compareRows, cand)
+  const matches = matchRows(baseRows, compareRows, cand, keyMode)
   const hit = matches.filter((m) => m.compareIdx !== null).length
   cand.matchRate = baseRows.length === 0 ? 0 : hit / baseRows.length
   return cand
@@ -563,7 +600,7 @@ export function verify(
 ): VerifyOutcome {
   const unitCache = makeUnitCache()
   const conversions: string[] = []
-  const matches = matchRows(baseRows, compareRows, candidate)
+  const matches = matchRows(baseRows, compareRows, candidate, options.keyMode ?? 'smart')
   const rows: RowVerify[] = []
   const usedCompare = new Set<number>()
 
@@ -617,6 +654,7 @@ export function verify(
           const scale = Math.max(Math.abs(bNorm.value), Math.abs(cNorm.value), 1)
           ok = diff <= options.numericTolerance || diff / scale <= 0.005
         }
+        const delta = bNorm.value !== null && cNorm.value !== null ? cNorm.value - bNorm.value : null
         cell = {
           column,
           type: 'number',
@@ -626,6 +664,12 @@ export function verify(
           compareNorm: fmt(cNorm.value),
           unitNote,
           status: ok ? 'match' : 'mismatch',
+          delta,
+          deltaPct:
+            delta !== null && bNorm.value !== null && bNorm.value !== 0
+              ? (delta / Math.abs(bNorm.value)) * 100
+              : null,
+          deltaDays: null,
         }
       } else if (pairType === 'date') {
         const bms = parseDateLoose(baseVal)
@@ -641,6 +685,9 @@ export function verify(
           compareNorm: cms !== null ? new Date(cms).toISOString().slice(0, 10) : null,
           unitNote: null,
           status: ok ? 'match' : 'mismatch',
+          delta: null,
+          deltaPct: null,
+          deltaDays: bms !== null && cms !== null ? (cms - bms) / 86400000 : null,
         }
       } else {
         const bText = String(baseVal ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
@@ -655,6 +702,9 @@ export function verify(
           compareNorm: ok ? cText : null,
           unitNote: null,
           status: ok ? 'match' : 'mismatch',
+          delta: null,
+          deltaPct: null,
+          deltaDays: null,
         }
       }
 

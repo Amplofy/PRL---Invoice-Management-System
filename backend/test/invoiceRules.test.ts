@@ -40,6 +40,7 @@ describe('normalizeInvoiceFields', () => {
   it('requires an invoice number and positive amount on create', () => {
     assert.throws(() => normalizeInvoiceFields({ amount: 10 }, { partial: false }), /invoice_no is required/)
     assert.throws(() => normalizeInvoiceFields({ invoice_no: 'A', amount: 0 }, { partial: false }), /greater than zero/)
+    assert.throws(() => normalizeInvoiceFields({ invoice_no: 'A', amount: 0.001 }, { partial: false }), /at least 0.01/)
   })
 
   it('validates date order and contract ids', () => {
@@ -50,6 +51,17 @@ describe('normalizeInvoiceFields', () => {
     assert.throws(
       () => normalizeInvoiceFields({ ...base, contract_id: 'not-a-uuid' }, { partial: false }),
       /valid UUID/,
+    )
+    assert.throws(
+      () => normalizeInvoiceFields({ ...base, product_id: 'not-a-uuid' }, { partial: false }),
+      /valid UUID/,
+    )
+    assert.deepEqual(
+      normalizeInvoiceFields(
+        { ...base, product_id: '00000000-0000-0000-0000-000000000501', product: '  Draft Survey  ' },
+        { partial: false },
+      ).product,
+      'Draft Survey',
     )
   })
 

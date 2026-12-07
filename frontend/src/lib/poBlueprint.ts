@@ -1,5 +1,20 @@
 import { formatAmountWords, formatDate, formatMoney, formatServicePeriod } from './format'
+import { printWhenReady } from './printWindow'
 import { releasedViaLabel } from './accrual'
+
+export interface PoPrintService {
+  t1?: string | null
+  t2?: string | null
+  t3?: string | null
+  product?: string | null
+  location?: string | null
+  tanker_name?: string | null
+  trips?: number | string | null
+  cost_element?: string | null
+  service_from?: string | null
+  service_to?: string | null
+  amount?: number | string | null
+}
 
 export interface PoPrintInvoice {
   invoice_no: string | null
@@ -13,11 +28,13 @@ export interface PoPrintInvoice {
   t1?: string | null
   t2?: string | null
   t3?: string | null
+  product?: string | null
   location?: string | null
   tanker_name?: string | null
   trips?: number | null
   item_no?: string | null
   remarks?: string | null
+  services?: PoPrintService[] | null
 }
 
 export interface PoPrintOrder {
@@ -59,6 +76,7 @@ export const PO_PLACEHOLDERS: PoTemplateToken[] = [
   { token: 'type', description: 'Service Type (t1)' },
   { token: 'service', description: 'Service (t2)' },
   { token: 'detail', description: 'Detail (t3)' },
+  { token: 'product', description: 'Product' },
   { token: 'serviceChain', description: 'Type · Service · Detail' },
   { token: 'location', description: 'Invoice location' },
   { token: 'itemNo', description: 'Item number' },
@@ -220,6 +238,18 @@ function serviceLine(inv: PoPrintInvoice | null): string {
   return joinChain(inv.t1, inv.t2, inv.t3)
 }
 
+function serviceChain(service: PoPrintService): string {
+  return joinChain(service.t1, service.t2, service.t3)
+}
+
+function serviceMeta(service: PoPrintService): string {
+  const trips = service.trips == null ? null : Number(service.trips)
+  const tripText = trips && Number.isFinite(trips) ? `${trips} trip${trips === 1 ? '' : 's'}` : ''
+  const tanker = [clean(service.tanker_name), tripText].filter(Boolean).join(' ')
+  const period = formatServicePeriod(service.service_from, service.service_to) ?? ''
+  return [clean(service.product), clean(service.location), tanker, period].filter(Boolean).join(' · ')
+}
+
 function invoiceLine(inv: PoPrintInvoice | null): string {
   if (!inv) return ''
   const no = clean(inv.invoice_no)
@@ -284,6 +314,7 @@ function buildContext(order: PoPrintOrder, extras: PoPrintExtras): Record<string
     type: esc(clean(inv?.t1)),
     service: esc(clean(inv?.t2)),
     detail: esc(clean(inv?.t3)),
+    product: esc(clean(inv?.product)),
     serviceChain: esc(serviceLine(inv)),
     location: esc(clean(inv?.location)),
     itemNo: esc(clean(inv?.item_no)),
@@ -297,6 +328,7 @@ function buildContext(order: PoPrintOrder, extras: PoPrintExtras): Record<string
     logoUrl: esc(extras.logoUrl),
     payCashChecked: !byCheque && clean(order.released_via) ? 'X' : '',
     payChequeChecked: byCheque ? 'X' : '',
+    __services: JSON.stringify(inv?.services ?? []),
   }
 }
 
@@ -459,6 +491,7 @@ export function poStyleHtml(config: PoTemplateConfig): string {
     .lead { text-align: left; }
     .lead .cap { display: block; margin-bottom: 3px; }
     .lead .val { font-weight: 600; font-size: 11.5px; }
+    .lead .sub { display: block; margin-top: 1px; font-size: 8.5px; font-weight: 500; color: var(--muted); }
     .code { text-align: center; color: var(--soft); font-size: 11.5px; }
     .num { text-align: right; font-weight: 600; font-size: 11.5px; }
     .total-row td { background: var(--brand-tint-2); border-top: 1.5px solid var(--brand); }
@@ -541,38 +574,76 @@ export function poStyleHtml(config: PoTemplateConfig): string {
   </style>`
 }
 
-function printScript(): string {
-  return `  <script>
-    (function () {
-      var go = function () { window.print(); };
-      if (document.fonts && document.fonts.ready) document.fonts.ready.then(go);
-      else go();
-    })();
-  </script>`
-}
-
 /** The reusable sheet markup for one payment order. */
 export function poSheetHtml(config: PoTemplateConfig, ctx: Record<string, string>): string {
   const value = (key: string): string => ctxValue(ctx, key)
 
-  const rows = config.rows.filter((row) => row.enabled !== false && value(row.placeholder))
-  const rowsHtml =
-    rows
-      .map((row, index) => {
-        const content = value(row.placeholder)
-        const codes =
-          index === 0
-            ? `<td class="code">${value(config.orderNumberField) || '&nbsp;'}</td>
+  let serviceRows: PoPrintService[] = []
+  try {
+    const rawServices = value('__services')
+    if (rawServices) serviceRows = JSON.parse(rawServices) as PoPrintService[]
+  } catch {
+    serviceRows = []
+  }
+  const hasServiceChainRow = config.rows.some(
+    (row) => row.enabled !== false && row.placeholder === 'serviceChain',
+  )
+  const multiService = serviceRows.length > 1 && hasServiceChainRow
+  const perServicePlaceholders = new Set([
+    'product',
+    'location',
+    'tankerName',
+    'trips',
+    'tankerTrips',
+    'serviceFrom',
+    'serviceTo',
+    'servicePeriod',
+  ])
+  const rows = config.rows.filter(
+    (row) =>
+      row.enabled !== false &&
+      !(multiService && perServicePlaceholders.has(row.placeholder)) &&
+      (value(row.placeholder) || (row.placeholder === 'serviceChain' && serviceRows.length > 0)),
+  )
+  const blankCodes = '<td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>'
+  const emitsServiceCodes = serviceRows.length > 0 && rows.some((row) => row.placeholder === 'serviceChain')
+  const rowsHtml = rows
+    .flatMap((row, index) => {
+      if (row.placeholder === 'serviceChain' && serviceRows.length) {
+        let previousPair = ''
+        return serviceRows.map((service, serviceIndex) => {
+          const costCenter = value(config.costCenterField)
+          const costElement = esc(clean(service.cost_element)) || value(config.costElementField)
+          const pair = `${costCenter}|${costElement}`
+          const showPair = serviceIndex === 0 || pair !== previousPair
+          previousPair = pair
+          const orderNo = serviceIndex === 0 ? value(config.orderNumberField) : ''
+          const amount = formatMoney(Number(service.amount ?? 0), 2)
+          const codes = `<td class="code">${orderNo || '&nbsp;'}</td>
+          <td class="code">${showPair ? costCenter || '&nbsp;' : '&nbsp;'}</td>
+          <td class="code">${showPair ? costElement || '&nbsp;' : '&nbsp;'}</td>
+          <td class="num">${esc(amount) || '&nbsp;'}</td>`
+          const meta = multiService ? serviceMeta(service) : ''
+          return `<tr>
+          <td class="lead"><span class="cap">${esc(row.caption)}</span><span class="val">${esc(serviceChain(service))}</span>${meta ? `<span class="sub">${esc(meta)}</span>` : ''}</td>
+          ${codes}
+        </tr>`
+        })
+      }
+      const content = value(row.placeholder)
+      const codes =
+        index === 0 && !emitsServiceCodes
+          ? `<td class="code">${value(config.orderNumberField) || '&nbsp;'}</td>
           <td class="code">${value(config.costCenterField) || '&nbsp;'}</td>
           <td class="code">${value(config.costElementField) || '&nbsp;'}</td>
           <td class="num">${value(config.amountField) || '&nbsp;'}</td>`
-            : '<td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>'
-        return `<tr>
+          : blankCodes
+      return `<tr>
           <td class="lead"><span class="cap">${esc(row.caption)}</span><span class="val">${content}</span></td>
           ${codes}
         </tr>`
-      })
-      .join('\n        ')
+    })
+    .join('\n        ')
 
   const signatories = config.signatories.filter((label) => clean(label)).slice(0, 4)
   const sigHtml = signatories
@@ -687,7 +758,6 @@ ${poStyleHtml(config)}
 </head>
 <body>
 ${poSheetHtml(config, ctx)}
-${printScript()}
 </body>
 </html>`
 }
@@ -716,7 +786,6 @@ ${poStyleHtml(config)}
 </head>
 <body>
 ${sheets}
-${printScript()}
 </body>
 </html>`
 }
@@ -724,8 +793,10 @@ ${printScript()}
 export function openPaymentOrderPrint(order: PoPrintOrder, extras: PoPrintExtras, template?: string | null): boolean {
   const win = window.open('', '_blank', 'width=900,height=1200')
   if (!win) return false
+  win.opener = null
   win.document.write(paymentOrderBlueprintHtml(order, extras, template))
   win.document.close()
+  printWhenReady(win)
   return true
 }
 
@@ -733,8 +804,10 @@ export function openPaymentOrderPrintBatch(items: PoPrintBatchItem[], template?:
   if (items.length === 0) return false
   const win = window.open('', '_blank', 'width=900,height=1200')
   if (!win) return false
+  win.opener = null
   win.document.write(paymentOrderBatchHtml(items, template))
   win.document.close()
+  printWhenReady(win)
   return true
 }
 

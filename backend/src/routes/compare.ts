@@ -1,15 +1,12 @@
 import { Router } from 'express'
-import multer from 'multer'
 import { getSupabase } from '../config/supabase.js'
 import { authRequired, requirePermission } from '../middleware/auth.js'
+import { upload } from '../middleware/upload.js'
 import { parseFileGroups } from '../services/parse.js'
 import { inferColumns } from '../services/parseTable.js'
 import { sendEmail, renderTemplate, textToHtml, mailServiceConfigured } from '../services/emailService.js'
-import { getUploadedFile } from './uploads.js'
 import { getSetting } from '../services/settingsService.js'
 import { audit } from '../services/auditService.js'
-
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } })
 
 export const compareRouter = Router()
 
@@ -24,7 +21,7 @@ compareRouter.post('/parse', authRequired, requirePermission('compare.data'), up
       res.status(400).json({ error: 'No file uploaded' })
       return
     }
-    const { format, groups } = await parseFileGroups({
+    const { format, groups, document } = await parseFileGroups({
       buffer: req.file.buffer,
       originalname: req.file.originalname,
     })
@@ -37,7 +34,14 @@ compareRouter.post('/parse', authRequired, requirePermission('compare.data'), up
         rows: g.rows,
         columns: inferColumns(g.rows),
         warnings: g.warnings ?? [],
+        source: g.source,
+        confidence: g.confidence,
+        pageNumber: g.pageNumber,
+        tableNumber: g.tableNumber,
+        textPreview: g.textPreview,
+        truncated: g.truncated,
       })),
+      document,
     })
   } catch (err) {
     next(err)

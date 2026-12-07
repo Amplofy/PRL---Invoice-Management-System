@@ -15,7 +15,7 @@ import {
   shiftFiscalYear,
   type FiscalQuarter,
 } from './fiscal'
-import { invoiceApprovedAmount, poReleasedAmount, poStatusLabel } from './paymentOrder'
+import { invoiceApprovedAmount, poGeneratedAmount, poReleasedAmount, poStatusLabel } from './paymentOrder'
 import { isSignedOff } from './invoice'
 import { yearlyBudgetFigures } from './fyAnalysis'
 import { downloadAnalysisWorkbook, type AnalysisColumn, type AnalysisSheet } from './analysisWorkbook'
@@ -44,6 +44,7 @@ export const REPORT_GROUP_BY = [
   { id: 'Cost element', label: 'Cost element' },
   { id: 'Status', label: 'Status' },
   { id: 'Type', label: 'Type' },
+  { id: 'Product', label: 'Product' },
   { id: 'Location', label: 'Location' },
 ] as const
 
@@ -63,6 +64,7 @@ export interface ReportInvoice {
   t1?: string | null
   t2?: string | null
   t3?: string | null
+  product?: string | null
   location?: string | null
   tanker_name?: string | null
   trips?: number | null
@@ -105,6 +107,7 @@ export interface ReportPo {
     t1?: string | null
     t2?: string | null
     t3?: string | null
+    product?: string | null
     location?: string | null
   } | null
 }
@@ -221,6 +224,7 @@ const LEDGER_COLS: AnalysisColumn[] = [
   { key: 'Type', header: 'Type', width: 16 },
   { key: 'Service', header: 'Service', width: 18 },
   { key: 'Detail', header: 'Detail', width: 18 },
+  { key: 'Product', header: 'Product', width: 20 },
   { key: 'Location', header: 'Location', width: 16 },
   { key: 'Item', header: 'Item', width: 12 },
   { key: 'Tanker', header: 'Tanker', width: 14 },
@@ -242,12 +246,15 @@ function ledgerRows(
   contracts: ReportContract[],
   pos: ReportPo[],
 ): Array<Record<string, unknown>> {
+  const invoiceById = new Map(rows.map((i) => [i.id, i]))
   const released = new Map<string, { amount: number; status: string }>()
   for (const p of pos) {
     const id = p.invoice_id ?? p.invoices?.id
     if (!id) continue
+    const linked = invoiceById.get(id) ?? p.invoices
+    const generated = poGeneratedAmount(p, linked)
     const prev = released.get(id) ?? { amount: 0, status: '' }
-    prev.amount += poReleasedAmount(p)
+    prev.amount += poReleasedAmount({ status: p.status, released_amount: p.released_amount, amount: generated })
     prev.status = poStatusLabel(p.status)
     released.set(id, prev)
   }
@@ -269,6 +276,7 @@ function ledgerRows(
       Type: inv.t1 ?? '',
       Service: inv.t2 ?? '',
       Detail: inv.t3 ?? '',
+      Product: inv.product ?? '',
       Location: inv.location ?? '',
       Item: inv.item_no ?? '',
       Tanker: inv.tanker_name ?? '',
@@ -555,6 +563,7 @@ function poSheet(pos: ReportPo[], invoices: ReportInvoice[], contracts: ReportCo
       textCol('Type', 14),
       textCol('Service', 16),
       textCol('Detail', 16),
+      textCol('Product', 18),
       textCol('Location', 16),
       textCol('Cost element', 14),
       textCol('Budget FY', 12),
@@ -568,6 +577,7 @@ function poSheet(pos: ReportPo[], invoices: ReportInvoice[], contracts: ReportCo
     ],
     rows: pos.map((p) => {
       const inv = invoiceById.get(p.invoice_id ?? p.invoices?.id ?? '') ?? (p.invoices as ReportInvoice | undefined)
+      const generated = poGeneratedAmount(p, inv)
       return {
         'PO serial': p.serial_no ?? '',
         'Generated at': p.generated_at ?? '',
@@ -579,12 +589,13 @@ function poSheet(pos: ReportPo[], invoices: ReportInvoice[], contracts: ReportCo
         Type: inv?.t1 ?? p.invoices?.t1 ?? '',
         Service: inv?.t2 ?? p.invoices?.t2 ?? '',
         Detail: inv?.t3 ?? p.invoices?.t3 ?? '',
+        Product: inv?.product ?? p.invoices?.product ?? '',
         Location: inv?.location ?? p.invoices?.location ?? '',
         'Cost element': inv?.cost_element ?? p.invoices?.cost_element ?? '',
         'Budget FY': inv ? invoiceBudgetFy(inv) ?? '' : '',
         'Invoice approved (Rs)': money(invoiceApprovedAmount(inv)),
-        'PO amount (Rs)': money(Number(p.amount ?? 0)),
-        'Released (Rs)': money(poReleasedAmount(p)),
+        'PO amount (Rs)': money(generated),
+        'Released (Rs)': money(poReleasedAmount({ status: p.status, released_amount: p.released_amount, amount: generated })),
         'Released via': p.released_via ?? '',
         'Release reference': p.release_reference ?? '',
         Status: poStatusLabel(p.status),
@@ -798,6 +809,7 @@ export async function downloadGeneratedReport(data: ReportExportData, filters: R
     sheets.push(rankedSheet('Types', 'Type ranking', 'Type', rows, filters, (i) => i.t1 ?? ''))
     sheets.push(rankedSheet('Services', 'Service ranking', 'Service', rows, filters, (i) => i.t2 ?? ''))
     sheets.push(rankedSheet('Details', 'Detail ranking', 'Detail', rows, filters, (i) => i.t3 ?? ''))
+    sheets.push(rankedSheet('Products', 'Product ranking', 'Product', rows, filters, (i) => i.product ?? ''))
     sheets.push(rankedSheet('Locations', 'Location ranking', 'Location', rows, filters, (i) => i.location ?? ''))
     sheets.push(vendorQuarterSheet(rows, filters))
   }

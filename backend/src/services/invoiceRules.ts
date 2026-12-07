@@ -12,6 +12,8 @@ const WRITABLE_FIELDS = new Set([
   't1',
   't2',
   't3',
+  'product_id',
+  'product',
   'location',
   'tanker_name',
   'trips',
@@ -47,13 +49,19 @@ const STRING_LIMITS: Record<string, number> = {
   t1: 120,
   t2: 120,
   t3: 120,
+  product: 160,
   location: 200,
   tanker_name: 200,
   item_no: 200,
   cost_element: 40,
   remarks: 2000,
 }
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+// Postgres accepts any 8-4-4-4-12 hex UUID, including the deterministic seed ids.
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isUuid(value: string): boolean {
+  return UUID.test(value)
+}
 
 export class InvoiceValidationError extends Error {
   status = 400
@@ -86,7 +94,9 @@ function cleanAmount(raw: unknown): number {
   if (!Number.isFinite(value)) throw new InvoiceValidationError('amount must be a number')
   if (value <= 0) throw new InvoiceValidationError('amount must be greater than zero')
   if (value > 9_999_999_999_999) throw new InvoiceValidationError('amount is too large')
-  return Math.round(value * 100) / 100
+  const rounded = Math.round(value * 100) / 100
+  if (rounded <= 0) throw new InvoiceValidationError('amount must be at least 0.01')
+  return rounded
 }
 
 function cleanTrips(raw: unknown): number | null {
@@ -119,10 +129,10 @@ export function normalizeInvoiceFields(
       out.amount = cleanAmount(raw.amount)
     } else if (key === 'trips') {
       out.trips = cleanTrips(raw.trips)
-    } else if (key === 'contract_id') {
-      const value = cleanText(key, raw.contract_id)
-      if (value && !UUID.test(value)) throw new InvoiceValidationError('contract_id must be a valid UUID')
-      out.contract_id = value
+    } else if (key === 'contract_id' || key === 'product_id') {
+      const value = cleanText(key, raw[key])
+      if (value && !UUID.test(value)) throw new InvoiceValidationError(`${key} must be a valid UUID`)
+      out[key] = value
     } else if (DATE_FIELDS.has(key)) {
       out[key] = cleanDate(key, raw[key])
     } else {

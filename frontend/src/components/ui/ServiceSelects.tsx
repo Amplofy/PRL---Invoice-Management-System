@@ -2,6 +2,7 @@ import {
   t2Options,
   t3Options,
   matrixRowFor,
+  productOptions,
   resolveCostElement,
   catalogLocations,
   type ServiceMatrixRow,
@@ -14,12 +15,15 @@ export interface ServiceSelectsValue {
   t1: string
   t2: string
   t3: string
+  product_id?: string
+  product?: string
   location?: string
   tanker_name: string
   trips: string
   cost_element: string
   service_from?: string
   service_to?: string
+  amount?: string
 }
 
 interface ServiceSelectsProps {
@@ -49,26 +53,71 @@ export default function ServiceSelects({
   requireContract = true,
   mode = 'invoice',
 }: ServiceSelectsProps) {
-  const row = matrixRowFor(matrix, value.t1, value.t2, value.t3)
+  const row = matrixRowFor(matrix, value.t1, value.t2, value.t3, value.product_id)
   const showTanker = Boolean(row?.tanker_required)
   const showTrips = Boolean(row?.trips)
-  const costElement = value.cost_element || resolveCostElement(matrix, value.t1, value.t2, value.t3) || ''
+  const costElement =
+    value.cost_element || resolveCostElement(matrix, value.t1, value.t2, value.t3, value.product_id) || ''
   const catalog = mode === 'catalog'
   const locations = catalog ? [] : catalogLocations(row)
+  const products = catalog ? [] : productOptions(matrix, value.t1, value.t2, value.t3)
 
   const t1Locked = disabled || (requireContract && !contractId)
   const t2Locked = disabled || !value.t1
   const t3Locked = disabled || !value.t2
+  const productLocked = disabled || !value.t3
   const locationLocked = disabled || !value.t3
   const t1Placeholder = t1Locked ? 'Select a contract first' : 'Select…'
 
   const pickType = (t1: string) =>
-    onChange({ t1, t2: '', t3: '', location: '', tanker_name: '', trips: '', cost_element: '' })
+    onChange({
+      t1,
+      t2: '',
+      t3: '',
+      product_id: '',
+      product: '',
+      location: '',
+      tanker_name: '',
+      trips: '',
+      cost_element: '',
+    })
   const pickService = (t2: string) =>
-    onChange({ t2, t3: '', location: '', tanker_name: '', trips: '', cost_element: '' })
+    onChange({
+      t2,
+      t3: '',
+      product_id: '',
+      product: '',
+      location: '',
+      tanker_name: '',
+      trips: '',
+      cost_element: '',
+    })
   const pickDetail = (t3: string) => {
-    const locs = catalogLocations(matrixRowFor(matrix, value.t1, value.t2, t3))
-    onChange({ t3, location: locs.length === 1 ? locs[0] : '', tanker_name: '', trips: '', cost_element: '' })
+    const options = productOptions(matrix, value.t1, value.t2, t3)
+    const chosen = options.length === 1 ? options[0] : null
+    const locs = catalogLocations(matrixRowFor(matrix, value.t1, value.t2, t3, chosen?.value))
+    onChange({
+      t3,
+      product_id: chosen?.value ?? '',
+      product: chosen?.label ?? '',
+      location: locs.length === 1 ? locs[0] : '',
+      tanker_name: '',
+      trips: '',
+      cost_element: '',
+    })
+  }
+  const pickProduct = (productId: string) => {
+    const chosen = products.find((p) => p.value === productId)
+    const nextRow = matrixRowFor(matrix, value.t1, value.t2, value.t3, productId)
+    const locs = catalogLocations(nextRow)
+    onChange({
+      product_id: productId,
+      product: chosen?.label ?? '',
+      cost_element: nextRow?.cost_element ?? '',
+      location: locs.length === 1 ? locs[0] : '',
+      tanker_name: nextRow?.tanker_required ? value.tanker_name : '',
+      trips: nextRow?.trips ? value.trips : '',
+    })
   }
 
   return (
@@ -118,6 +167,28 @@ export default function ServiceSelects({
         {issues.t3 && <span className="mt-1 block text-xs text-[var(--danger)]">{issues.t3}</span>}
       </label>
 
+      {!catalog && products.length > 0 && (
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">
+            Product<span className="ml-0.5 text-[var(--danger)]">*</span>
+          </span>
+          <SelectMenu
+            value={value.product_id ?? ''}
+            disabled={productLocked}
+            invalid={Boolean(issues.product_id)}
+            placeholder={productLocked ? 'Select type 3 first' : 'Select…'}
+            options={products.map((p) => ({
+              value: p.value,
+              label: p.code ? `${p.label} (${p.code})` : p.label,
+            }))}
+            onChange={pickProduct}
+          />
+          {issues.product_id && (
+            <span className="mt-1 block text-xs text-[var(--danger)]">{issues.product_id}</span>
+          )}
+        </label>
+      )}
+
       {!catalog && locations.length > 0 && (
         <label className="block">
           <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">
@@ -155,12 +226,13 @@ export default function ServiceSelects({
           <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">No. of Trips</span>
           <input
             type="number"
-            min={1}
-            className="input"
+            min={0}
+            className={`input ${issues.trips ? 'invalid' : ''}`}
             value={value.trips}
             disabled={disabled}
             onChange={(e) => onChange({ trips: e.target.value })}
           />
+          {issues.trips && <span className="mt-1 block text-xs text-[var(--danger)]">{issues.trips}</span>}
         </label>
       )}
 
@@ -198,6 +270,25 @@ export default function ServiceSelects({
           hint="Resolved from service matrix"
           placeholder="From service matrix"
         />
+      )}
+
+      {!catalog && (
+        <label className="block">
+          <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">
+            Amount (Rs)<span className="ml-0.5 text-[var(--danger)]">*</span>
+          </span>
+          <input
+            type="number"
+            min="0.01"
+            step="0.01"
+            className={`input ${issues.amount ? 'invalid' : ''}`}
+            value={value.amount ?? ''}
+            disabled={disabled}
+            onChange={(e) => onChange({ amount: e.target.value })}
+            placeholder="0.00"
+          />
+          {issues.amount && <span className="mt-1 block text-xs text-[var(--danger)]">{issues.amount}</span>}
+        </label>
       )}
     </div>
   )

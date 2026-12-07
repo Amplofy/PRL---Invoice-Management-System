@@ -198,9 +198,9 @@ export function uniqueUsername(base: string, taken: Set<string>): string {
   return `${base.slice(0, 24)}-${Date.now().toString(36)}`
 }
 
-export function mapDbError(message: string): string {
+export function mapDbError(message: string, fallback = 'Could not save the change.'): string {
   if (message.includes('users_username')) return 'Username already exists'
   if (message.includes('users_email')) return 'Email already exists'
   if (message.includes('roles_name')) return 'Role name already exists'
-  return message
+  return fallback
 }
