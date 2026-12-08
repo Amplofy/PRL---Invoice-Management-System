@@ -25,6 +25,7 @@ insert into public.permissions (id, name, category) values
   ('compare.data',        'Compare Documents',      'Data'),
   ('followup.send',       'Send Follow-up Emails',  'Data'),
   ('reports.view',        'View Reports',           'Reports'),
+  ('audit.view',          'View Audit Log',         'Reports'),
   ('users.manage',        'Manage Users',           'Administration'),
   ('roles.manage',        'Manage Roles',           'Administration'),
   ('settings.manage',     'Manage Settings',        'Administration')
@@ -56,7 +57,9 @@ insert into public.role_permissions (role_id, permission_id) values
   ('00000000-0000-0000-0000-000000000002', 'invoice.approve'),
   ('00000000-0000-0000-0000-000000000002', 'invoice.reject'),
   ('00000000-0000-0000-0000-000000000002', 'contract.view'),
-  ('00000000-0000-0000-0000-000000000002', 'reports.view')
+  ('00000000-0000-0000-0000-000000000002', 'reports.view'),
+  ('00000000-0000-0000-0000-000000000002', 'compare.data'),
+  ('00000000-0000-0000-0000-000000000002', 'followup.send')
 on conflict do nothing;
 
 -- processor
@@ -65,7 +68,9 @@ insert into public.role_permissions (role_id, permission_id) values
   ('00000000-0000-0000-0000-000000000003', 'invoice.create'),
   ('00000000-0000-0000-0000-000000000003', 'invoice.update'),
   ('00000000-0000-0000-0000-000000000003', 'contract.view'),
-  ('00000000-0000-0000-0000-000000000003', 'reports.view')
+  ('00000000-0000-0000-0000-000000000003', 'reports.view'),
+  ('00000000-0000-0000-0000-000000000003', 'compare.data'),
+  ('00000000-0000-0000-0000-000000000003', 'followup.send')
 on conflict do nothing;
 
 -- viewer
@@ -78,7 +83,9 @@ on conflict do nothing;
 insert into public.role_permissions (role_id, permission_id) values
   ('00000000-0000-0000-0000-000000000005', 'invoice.view'),
   ('00000000-0000-0000-0000-000000000005', 'contract.view'),
-  ('00000000-0000-0000-0000-000000000005', 'reports.view')
+  ('00000000-0000-0000-0000-000000000005', 'reports.view'),
+  ('00000000-0000-0000-0000-000000000005', 'audit.view'),
+  ('00000000-0000-0000-0000-000000000005', 'compare.data')
 on conflict do nothing;
 
 -- finance: last decision on payment orders, then release to surveyor.
@@ -103,6 +110,10 @@ insert into public.app_settings (key, value) values
   ('duplicate_check', 'true'),
   ('future_date_allowed', 'false'),
   ('enable_audit', 'true'),
+  ('auto_approve_limit', '0'),
+  ('require_second_approval', 'false'),
+  ('po_auto_generate', 'true'),
+  ('notify_on_submit', 'true'),
   ('fy_accrual_overrides', '[]')
 on conflict (key) do nothing;
 
@@ -123,6 +134,15 @@ insert into public.vendor_emails (vendor_id, email, label, is_primary) values
   ('00000000-0000-0000-0000-000000000103', 'surveyor3@example.com', 'surveyor', true)
 on conflict (vendor_id, email) do nothing;
 
+insert into public.products (id, code, name, category, unit, description) values
+  ('00000000-0000-0000-0000-000000000501', 'SUR-DRAFT', 'Draft Survey',       'Surveying',         'survey', 'Draft survey product used for inward marine surveys'),
+  ('00000000-0000-0000-0000-000000000502', 'SUR-QTY',   'Quantity Survey',    'Surveying',         'survey', 'Quantity survey product used for inward marine surveys'),
+  ('00000000-0000-0000-0000-000000000503', 'TH-LOAD',   'Tanker Loading',     'Tanker Handling',   'trip',   'Tanker loading product used for outward handling'),
+  ('00000000-0000-0000-0000-000000000504', 'TH-UNLOAD', 'Tanker Unloading',   'Tanker Handling',   'trip',   'Tanker unloading product used for outward handling'),
+  ('00000000-0000-0000-0000-000000000505', 'SM-DIP',    'Tank Dipping',       'Stock Measurement', 'survey', 'Tank dipping product used for storage measurement'),
+  ('00000000-0000-0000-0000-000000000506', 'SM-LINE',   'Line Survey',        'Stock Measurement', 'survey', 'Line survey product used for storage measurement')
+on conflict do nothing;
+
 insert into public.cost_elements (code, name) values
   ('SUR', 'Surveying'),
   ('THL', 'Tanker Handling'),
@@ -130,13 +150,13 @@ insert into public.cost_elements (code, name) values
   ('MISC', 'Miscellaneous')
 on conflict (code) do nothing;
 
-insert into public.service_matrix (id, t1, t2, t3, cost_element, tanker_required, trips, locations) values
-  ('00000000-0000-0000-0000-000000000401', 'Inward', 'Surveying', 'Draft Survey', 'SUR', true, false, array['Keamari','Port Qasim']),
-  ('00000000-0000-0000-0000-000000000402', 'Inward', 'Surveying', 'Quantity Survey', 'SUR', false, false, '{}'::text[]),
-  ('00000000-0000-0000-0000-000000000403', 'Outward', 'Tanker Handling', 'Loading', 'THL', true, true, array['Keamari','Port Qasim']),
-  ('00000000-0000-0000-0000-000000000404', 'Outward', 'Tanker Handling', 'Unloading', 'THL', true, true, array['Keamari']),
-  ('00000000-0000-0000-0000-000000000405', 'Storage', 'Stock Measurement', 'Tank Dipping', 'SM', false, false, '{}'::text[]),
-  ('00000000-0000-0000-0000-000000000406', 'Storage', 'Stock Measurement', 'Line Survey', 'SM', false, false, '{}'::text[])
+insert into public.service_matrix (id, t1, t2, t3, product_id, cost_element, tanker_required, trips, locations) values
+  ('00000000-0000-0000-0000-000000000401', 'Inward', 'Surveying', 'Draft Survey', '00000000-0000-0000-0000-000000000501', 'SUR', true, false, array['Keamari','Port Qasim']),
+  ('00000000-0000-0000-0000-000000000402', 'Inward', 'Surveying', 'Quantity Survey', '00000000-0000-0000-0000-000000000502', 'SUR', false, false, '{}'::text[]),
+  ('00000000-0000-0000-0000-000000000403', 'Outward', 'Tanker Handling', 'Loading', '00000000-0000-0000-0000-000000000503', 'THL', true, true, array['Keamari','Port Qasim']),
+  ('00000000-0000-0000-0000-000000000404', 'Outward', 'Tanker Handling', 'Unloading', '00000000-0000-0000-0000-000000000504', 'THL', true, true, array['Keamari']),
+  ('00000000-0000-0000-0000-000000000405', 'Storage', 'Stock Measurement', 'Tank Dipping', '00000000-0000-0000-0000-000000000505', 'SM', false, false, '{}'::text[]),
+  ('00000000-0000-0000-0000-000000000406', 'Storage', 'Stock Measurement', 'Line Survey', '00000000-0000-0000-0000-000000000506', 'SM', false, false, '{}'::text[])
 on conflict (id) do nothing;
 
 -- -------------------------------------------------------------
@@ -149,14 +169,14 @@ insert into public.contracts (id, contract_no, vendor_id, service, start_date, e
   ('00000000-0000-0000-0000-000000000204', 'OLD-21-22', '00000000-0000-0000-0000-000000000101', 'Surveying',         '2021-07-01', '2022-06-30', 1200000, 'Closed')
 on conflict (id) do nothing;
 
-insert into public.contract_services (contract_id, service_matrix_id, t1, t2, t3) values
-  ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000401', 'Inward', 'Surveying', 'Draft Survey'),
-  ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000402', 'Inward', 'Surveying', 'Quantity Survey'),
-  ('00000000-0000-0000-0000-000000000202', '00000000-0000-0000-0000-000000000403', 'Outward', 'Tanker Handling', 'Loading'),
-  ('00000000-0000-0000-0000-000000000202', '00000000-0000-0000-0000-000000000404', 'Outward', 'Tanker Handling', 'Unloading'),
-  ('00000000-0000-0000-0000-000000000203', '00000000-0000-0000-0000-000000000405', 'Storage', 'Stock Measurement', 'Tank Dipping'),
-  ('00000000-0000-0000-0000-000000000203', '00000000-0000-0000-0000-000000000406', 'Storage', 'Stock Measurement', 'Line Survey'),
-  ('00000000-0000-0000-0000-000000000204', '00000000-0000-0000-0000-000000000401', 'Inward', 'Surveying', 'Draft Survey')
+insert into public.contract_services (contract_id, service_matrix_id, product_id, t1, t2, t3) values
+  ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000401', '00000000-0000-0000-0000-000000000501', 'Inward', 'Surveying', 'Draft Survey'),
+  ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000402', '00000000-0000-0000-0000-000000000502', 'Inward', 'Surveying', 'Quantity Survey'),
+  ('00000000-0000-0000-0000-000000000202', '00000000-0000-0000-0000-000000000403', '00000000-0000-0000-0000-000000000503', 'Outward', 'Tanker Handling', 'Loading'),
+  ('00000000-0000-0000-0000-000000000202', '00000000-0000-0000-0000-000000000404', '00000000-0000-0000-0000-000000000504', 'Outward', 'Tanker Handling', 'Unloading'),
+  ('00000000-0000-0000-0000-000000000203', '00000000-0000-0000-0000-000000000405', '00000000-0000-0000-0000-000000000505', 'Storage', 'Stock Measurement', 'Tank Dipping'),
+  ('00000000-0000-0000-0000-000000000203', '00000000-0000-0000-0000-000000000406', '00000000-0000-0000-0000-000000000506', 'Storage', 'Stock Measurement', 'Line Survey'),
+  ('00000000-0000-0000-0000-000000000204', '00000000-0000-0000-0000-000000000401', '00000000-0000-0000-0000-000000000501', 'Inward', 'Surveying', 'Draft Survey')
 on conflict (contract_id, service_matrix_id) do nothing;
 
 -- -------------------------------------------------------------

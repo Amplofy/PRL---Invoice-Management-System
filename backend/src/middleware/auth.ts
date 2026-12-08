@@ -24,7 +24,7 @@ export async function authRequired(
     const token = header.slice(7)
     let payload: JwtPayload
     try {
-      payload = jwt.verify(token, env.SUPABASE_JWT_SECRET) as JwtPayload
+      payload = jwt.verify(token, env.SUPABASE_JWT_SECRET, { algorithms: ['HS256'], audience: 'authenticated' }) as JwtPayload
     } catch {
       res.status(401).json({ error: 'Invalid or expired token' })
       return
@@ -58,7 +58,7 @@ export async function authRequired(
 }
 
 export function isAdminRole(role: string | null | undefined): boolean {
-  return role === 'admin' || role === 'superadmin'
+  return role === 'admin'
 }
 
 export function requireRole(...roles: string[]) {

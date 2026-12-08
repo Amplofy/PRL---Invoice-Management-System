@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import type { Request } from 'express'
 import { authRequired, requireRole } from '../middleware/auth.js'
+import { rateLimit } from '../middleware/rateLimit.js'
 import type { AuthUser } from '../types/index.js'
 import {
   clearUnlockFailures,
@@ -73,10 +74,15 @@ fyLockRouter.post('/password', authRequired, requireRole('admin'), async (req, r
   }
 })
 
-fyLockRouter.post('/unlock', authRequired, async (req, res, next) => {
+fyLockRouter.post('/unlock', authRequired, rateLimit({ windowMs: 60_000, max: 10, keyPrefix: 'fy-unlock' }), async (req, res, next) => {
   try {
+    res.setHeader('Cache-Control', 'no-store')
     const key = userKey(req)
     const password = normalizeUnlockPassword(String(req.body?.password ?? ''))
+    if (password.length > 128) {
+      res.status(400).json({ error: 'Password is too long' })
+      return
+    }
     const stored = await getPasswordHash()
     if (!stored) {
       res.status(400).json({ error: 'No unlock password has been set. Ask an administrator to set one.' })

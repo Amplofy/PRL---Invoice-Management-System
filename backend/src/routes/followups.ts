@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
-import { authRequired } from '../middleware/auth.js'
+import { authRequired, requirePermission } from '../middleware/auth.js'
 import { sendEmail, renderTemplate, textToHtml, mailServiceConfigured } from '../services/emailService.js'
 import { env } from '../config/env.js'
 import { getSetting } from '../services/settingsService.js'
@@ -33,11 +33,11 @@ function fmtDate(d: string | null): string {
   return `${day}-${MONTH_ABBR[Number(m) - 1]}-${y}`
 }
 
-followupsRouter.get('/status', authRequired, async (_req, res) => {
+followupsRouter.get('/status', authRequired, requirePermission('followup.send'), async (_req, res) => {
   res.json({ serviceConfigured: mailServiceConfigured(), from: env.EMAIL_FROM })
 })
 
-followupsRouter.get('/pending', authRequired, async (_req, res, next) => {
+followupsRouter.get('/pending', authRequired, requirePermission('followup.send'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data: invoices, error } = await supabase
@@ -46,8 +46,7 @@ followupsRouter.get('/pending', authRequired, async (_req, res, next) => {
       .eq('status', 'Pending')
       .order('created_at', { ascending: true })
     if (error) {
-      res.status(500).json({ error: `Failed to load pending invoices: ${error?.message}` })
-      return
+      throw new Error(`Failed to load pending invoices: ${error?.message}`)
     }
     const list: PendingFollowup[] = (invoices ?? [])
       .map((inv) => {
@@ -71,7 +70,7 @@ followupsRouter.get('/pending', authRequired, async (_req, res, next) => {
   }
 })
 
-followupsRouter.post('/send', authRequired, async (req, res, next) => {
+followupsRouter.post('/send', authRequired, requirePermission('followup.send'), async (req, res, next) => {
   try {
     const { invoiceIds, templateOverride, composed } = req.body as {
       invoiceIds: string[]

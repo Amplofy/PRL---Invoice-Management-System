@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  Save, Plus, Trash2, Pencil, ShieldCheck, Building2, Mail,
+  Save, Plus, Trash2, ShieldCheck, Building2, Mail,
   Users as UsersIcon, Layers, Hash, Wallet, AlertTriangle, Search,
   Bell, ShieldAlert, Workflow, CheckCircle2, CalendarRange,
-  Lock, KeyRound, FileText, Eye, RotateCcw, ArrowUp, ArrowDown,
+  Lock, KeyRound, FileText, Eye, RotateCcw, ArrowUp, ArrowDown, Package, Pencil,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
@@ -13,7 +13,8 @@ import { useToast } from '../components/ui/Toast'
 import { emitCrossModule, useLiveDomain } from '../lib/store'
 import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
-import Tabs, { useTab } from '../components/ui/Tabs'
+import Tabs from '../components/ui/Tabs'
+import { useTab } from '../lib/useTab'
 import Button from '../components/ui/Button'
 import Modal from '../components/ui/Modal'
 import { Field, Select } from '../components/ui/Field'
@@ -24,7 +25,7 @@ import { useFyLock } from '../lib/FyLockProvider'
 import { poReleasedAmount } from '../lib/paymentOrder'
 import { useMasterAccess } from '../lib/masterAccess'
 import { isBudgetIncrease } from '../lib/accrual'
-import { normalizeLocations } from '../lib/invoice'
+import { normalizeLocations, type Product } from '../lib/invoice'
 import { DEFAULT_PO_CONFIG, PO_PLACEHOLDERS, parsePoTemplate, openPaymentOrderPrint, samplePoPrint, type PoTemplateConfig } from '../lib/poBlueprint'
 
 interface Setting { key: string; value: string }
@@ -48,6 +49,10 @@ interface ServiceMatrix {
   t1: string
   t2: string | null
   t3: string | null
+  product_id?: string | null
+  product_name?: string | null
+  product_code?: string | null
+  product_status?: string | null
   cost_element: string | null
   tanker_required: boolean
   trips: boolean
@@ -90,6 +95,9 @@ interface AccrualView {
 
 const COMPANY_KEYS = ['cost_center', 'maximum_invoice_amount', 'expiring_threshold_days'] as const
 const RULE_KEYS = ['duplicate_check', 'future_date_allowed', 'enable_audit'] as const
+const TOGGLE_KEYS = [...RULE_KEYS, 'require_second_approval', 'po_auto_generate', 'notify_on_submit'] as const
+const WORKFLOW_KEYS = ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit'] as const
+const ALERT_KEYS = ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email'] as const
 const MAIL_KEYS = ['followup_template', 'discrepancy_template'] as const
 const PO_KEYS = ['po_template'] as const
 
@@ -147,6 +155,7 @@ export default function AdminPage() {
   const [settings, setSettings] = useState<Setting[]>([])
   const [vendors, setVendors] = useState<Vendor[]>([])
   const [matrix, setMatrix] = useState<ServiceMatrix[]>([])
+  const [products, setProducts] = useState<Product[]>([])
   const [costs, setCosts] = useState<CostElement[]>([])
   const [budgets, setBudgets] = useState<BudgetLine[]>([])
   const [paymentOrders, setPaymentOrders] = useState<AdminPo[]>([])
@@ -155,17 +164,14 @@ export default function AdminPage() {
   const toast = useToast()
 
   const [, liveVersion] = useLiveDomain(['invoices', 'contracts', 'vendors', 'budgets', 'settings', 'paymentOrders'])
-  useEffect(() => {
-    void load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveVersion])
 
   const load = useCallback(async () => {
     try {
-      const [s, v, m, c, b, po] = await Promise.all([
+      const [s, v, m, p, c, b, po] = await Promise.all([
         apiGet<{ settings: Setting[] }>('/api/settings'),
         apiGet<{ vendors: Vendor[] }>('/api/vendors'),
         apiGet<{ serviceMatrix: ServiceMatrix[] }>('/api/service-matrix'),
+        apiGet<{ products: Product[] }>('/api/products'),
         apiGet<{ costElements: CostElement[] }>('/api/cost-elements'),
         apiGet<{ budgets: BudgetLine[] }>('/api/budgets'),
         apiGet<{ paymentOrders: AdminPo[] }>('/api/payment-orders'),
@@ -173,6 +179,7 @@ export default function AdminPage() {
       setSettings(mergeSettings(s.settings))
       setVendors(v.vendors)
       setMatrix(m.serviceMatrix)
+      setProducts(p.products)
       setCosts(c.costElements)
       setBudgets(b.budgets)
       setPaymentOrders(po.paymentOrders)
@@ -184,8 +191,8 @@ export default function AdminPage() {
   }, [toast])
 
   useEffect(() => {
-    load()
-  }, [load])
+    void load()
+  }, [liveVersion, load])
 
   const fyNow = currentFiscalYear()
   const missingEmails = vendors.filter((v) => !vendorEmailList(v).length).length
@@ -214,6 +221,7 @@ export default function AdminPage() {
            { id: 'budgets', label: 'Yearly budgets' },
            { id: 'vendors', label: 'Vendors' },
            { id: 'catalog', label: 'Service catalog' },
+           { id: 'products', label: 'Products' },
            { id: 'costs', label: 'Cost elements' },
            { id: 'workflow', label: 'Workflow & approvals' },
            { id: 'alerts', label: 'Alerts & notifications' },
@@ -231,6 +239,7 @@ export default function AdminPage() {
           vendorCount={vendors.length}
           missingEmails={missingEmails}
           matrixCount={matrix.length}
+          productCount={products.length}
           costCount={costs.length}
           fy={fyNow}
           budgetTotal={fyBudgetTotal}
@@ -246,7 +255,8 @@ export default function AdminPage() {
         <BudgetPanel costs={costs} paymentOrders={paymentOrders} saved={budgets} onSaved={setBudgets} focusFy={budgetFocusFy} />
       )}
       {tab === 'vendors' && <VendorPanel vendors={vendors} onReload={load} />}
-      {tab === 'catalog' && <CatalogPanel matrix={matrix} costs={costs} onReload={load} />}
+      {tab === 'catalog' && <CatalogPanel matrix={matrix} products={products} costs={costs} onReload={load} />}
+      {tab === 'products' && <ProductPanel products={products} onReload={load} />}
       {tab === 'costs' && <CostPanel costs={costs} onReload={load} />}
       {tab === 'workflow' && <WorkflowPanel settings={settings} setSettings={setSettings} />}
       {tab === 'alerts' && <AlertsPanel settings={settings} setSettings={setSettings} paymentOrders={paymentOrders} budgets={budgets} fy={fyNow} />}
@@ -263,12 +273,13 @@ export default function AdminPage() {
 }
 
 function OverviewPanel({
-  loading, vendorCount, missingEmails, matrixCount, costCount, fy, budgetTotal, actual, onOpen, onOpenClosedFy,
+  loading, vendorCount, missingEmails, matrixCount, productCount, costCount, fy, budgetTotal, actual, onOpen, onOpenClosedFy,
 }: {
   loading: boolean
   vendorCount: number
   missingEmails: number
   matrixCount: number
+  productCount: number
   costCount: number
   fy: string
   budgetTotal: number
@@ -325,6 +336,7 @@ function OverviewPanel({
           { label: `${fy} budget`, value: `Rs ${formatMoney(budgetTotal)}`, sub: budgetTotal === 0 ? 'Not entered yet' : `${util.toFixed(0)}% used`, icon: <Wallet size={16} />, tone: budgetTotal === 0 ? 'warn' : 'primary' },
           { label: 'Vendors', value: String(vendorCount), sub: missingEmails > 0 ? `${missingEmails} without email` : 'All have email', icon: <Building2 size={16} />, tone: missingEmails > 0 ? 'warn' : 'ok' },
           { label: 'Service rows', value: String(matrixCount), sub: 'T1 / T2 / T3 catalog', icon: <Layers size={16} />, tone: 'purple' },
+          { label: 'Products', value: String(productCount), sub: 'Linked to service types', icon: <Package size={16} />, tone: 'neutral' },
           { label: 'Cost elements', value: String(costCount), sub: 'Codes used on invoices', icon: <Hash size={16} />, tone: 'ok' },
         ]}
       />
@@ -789,20 +801,27 @@ function VendorPanel({ vendors, onReload }: { vendors: Vendor[]; onReload: () =>
             <tr>
               <th>Vendor</th>
               <th>Emails</th>
-              <th className="text-right">Actions</th>
+              <th className="text-right action-cell">Actions</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((v) => (
-              <tr key={v.id}>
+              <tr
+                key={v.id}
+                className="row-clickable"
+                tabIndex={0}
+                title="Open vendor"
+                onClick={() => setEditing(v)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditing(v) } }}
+              >
                 <td className="font-semibold">{v.name}</td>
                 <td className={vendorEmailList(v).length ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}>
                   {vendorEmailList(v).length ? vendorEmailList(v).join(', ') : 'No email'}
                 </td>
-                <td>
+                <td className="action-cell">
                   <div className="flex justify-end gap-1">
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Edit ${v.name}`} onClick={() => setEditing(v)}><Pencil size={14} /></button>
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Delete ${v.name}`} onClick={() => remove(v)}><Trash2 size={14} className="text-[var(--danger)]" /></button>
+                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Edit ${v.name}`} onClick={(e) => { e.stopPropagation(); setEditing(v) }}><Pencil size={14} className="text-[var(--accent)]" /></button>
+                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Delete ${v.name}`} onClick={(e) => { e.stopPropagation(); remove(v) }}><Trash2 size={14} className="text-[var(--danger)]" /></button>
                   </div>
                 </td>
               </tr>
@@ -822,12 +841,16 @@ function VendorPanel({ vendors, onReload }: { vendors: Vendor[]; onReload: () =>
   )
 }
 
-function CatalogPanel({ matrix, costs, onReload }: { matrix: ServiceMatrix[]; costs: CostElement[]; onReload: () => void }) {
+function CatalogPanel({ matrix, products, costs, onReload }: { matrix: ServiceMatrix[]; products: Product[]; costs: CostElement[]; onReload: () => void }) {
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<ServiceMatrix | null>(null)
   const [creating, setCreating] = useState(false)
   const toast = useToast()
-  const filtered = matrix.filter((m) => `${m.t1} ${m.t2 ?? ''} ${m.t3 ?? ''} ${m.cost_element ?? ''} ${(m.locations ?? []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase()))
+  const filtered = matrix.filter((m) =>
+    `${m.t1} ${m.t2 ?? ''} ${m.t3 ?? ''} ${m.product_name ?? ''} ${m.product_code ?? ''} ${m.cost_element ?? ''} ${(m.locations ?? []).join(' ')}`
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
+  )
 
   const remove = async (row: ServiceMatrix) => {
     if (!window.confirm('Delete this service catalog row?')) return
@@ -845,7 +868,7 @@ function CatalogPanel({ matrix, costs, onReload }: { matrix: ServiceMatrix[]; co
       <div className="flex flex-wrap items-center gap-3 px-5 py-4">
         <div className="relative min-w-[200px] flex-1">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input className="input pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search T1 / T2 / T3…" />
+          <input className="input pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search T1 / T2 / T3 / product…" />
         </div>
         <Button size="sm" onClick={() => setCreating(true)}><Plus size={14} /> Add row</Button>
       </div>
@@ -856,27 +879,39 @@ function CatalogPanel({ matrix, costs, onReload }: { matrix: ServiceMatrix[]; co
               <th>T1</th>
               <th>T2</th>
               <th>T3</th>
+              <th>Product</th>
               <th>Cost element</th>
               <th>Locations</th>
               <th>Tanker</th>
               <th>Trips</th>
-              <th className="text-right">Actions</th>
+              <th className="text-right action-cell">Actions</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((m) => (
-              <tr key={m.id}>
+              <tr
+                key={m.id}
+                className="row-clickable"
+                tabIndex={0}
+                title="Open catalog row"
+                onClick={() => setEditing(m)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditing(m) } }}
+              >
                 <td className="font-semibold">{m.t1}</td>
                 <td>{m.t2 ?? '—'}</td>
                 <td>{m.t3 ?? '—'}</td>
+                <td className="text-xs">
+                  {m.product_name ?? '—'}
+                  {m.product_code && <span className="ml-1 text-[var(--text-muted)]">({m.product_code})</span>}
+                </td>
                 <td className="text-xs">{m.cost_element ?? '—'}</td>
                 <td className="text-xs">{(m.locations ?? []).length ? (m.locations ?? []).join(', ') : '—'}</td>
                 <td>{m.tanker_required ? 'Yes' : 'No'}</td>
                 <td>{m.trips ? 'Yes' : 'No'}</td>
-                <td>
+                <td className="action-cell">
                   <div className="flex justify-end gap-1">
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label="Edit row" onClick={() => setEditing(m)}><Pencil size={14} /></button>
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label="Delete row" onClick={() => remove(m)}><Trash2 size={14} className="text-[var(--danger)]" /></button>
+                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label="Edit row" onClick={(e) => { e.stopPropagation(); setEditing(m) }}><Pencil size={14} className="text-[var(--accent)]" /></button>
+                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label="Delete row" onClick={(e) => { e.stopPropagation(); remove(m) }}><Trash2 size={14} className="text-[var(--danger)]" /></button>
                   </div>
                 </td>
               </tr>
@@ -888,12 +923,223 @@ function CatalogPanel({ matrix, costs, onReload }: { matrix: ServiceMatrix[]; co
       {(creating || editing) && (
         <ServiceForm
           initial={editing}
+          products={products}
           costs={costs}
           onClose={() => { setCreating(false); setEditing(null) }}
           onSaved={() => { setCreating(false); setEditing(null); onReload() }}
         />
       )}
     </GlassCard>
+  )
+}
+
+function ProductPanel({ products, onReload }: { products: Product[]; onReload: () => void }) {
+  const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState<Product | null>(null)
+  const [creating, setCreating] = useState(false)
+  const toast = useToast()
+  const filtered = products.filter((p) =>
+    `${p.code} ${p.name} ${p.category} ${p.unit} ${p.status}`
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
+  )
+
+  const remove = async (product: Product) => {
+    if (!window.confirm(`Delete product ${product.code} — ${product.name}?`)) return
+    try {
+      await apiDelete(`/api/products/${product.id}`)
+      toast.success('Product deleted')
+      onReload()
+    } catch (e) {
+      toast.error('Delete failed', (e as Error).message)
+    }
+  }
+
+  return (
+    <GlassCard className="overflow-hidden">
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+        <div className="relative min-w-[200px] flex-1">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            className="input pl-9"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search product code, name or category…"
+          />
+        </div>
+        <Button size="sm" onClick={() => setCreating(true)}>
+          <Plus size={14} /> Add product
+        </Button>
+      </div>
+      <div className="table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Product</th>
+              <th>Category</th>
+              <th>Unit</th>
+              <th>Status</th>
+              <th className="text-right action-cell">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((p) => (
+              <tr
+                key={p.id}
+                className="row-clickable"
+                tabIndex={0}
+                title="Open product"
+                onClick={() => setEditing(p)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditing(p) } }}
+              >
+                <td className="font-mono text-xs font-semibold">{p.code}</td>
+                <td className="font-semibold">
+                  {p.name}
+                  {p.description && (
+                    <div className="text-xs font-normal text-[var(--text-muted)]">{p.description}</div>
+                  )}
+                </td>
+                <td className="text-xs">{p.category || '—'}</td>
+                <td className="text-xs">{p.unit || '—'}</td>
+                <td>
+                  <span className={`badge ${p.status === 'Active' ? 'badge-ok' : 'badge-warn'}`}>{p.status}</span>
+                </td>
+                <td className="action-cell">
+                  <div className="flex justify-end gap-1">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: '0.4rem 0.6rem' }}
+                      aria-label="Edit product"
+                      onClick={(e) => { e.stopPropagation(); setEditing(p) }}
+                    >
+                      <Pencil size={14} className="text-[var(--accent)]" />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: '0.4rem 0.6rem' }}
+                      aria-label="Delete product"
+                      onClick={(e) => { e.stopPropagation(); remove(p) }}
+                    >
+                      <Trash2 size={14} className="text-[var(--danger)]" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {filtered.length === 0 && <EmptyState title="No products" description="Add a product to link it to service types." />}
+      {(creating || editing) && (
+        <ProductForm
+          initial={editing}
+          onClose={() => {
+            setCreating(false)
+            setEditing(null)
+          }}
+          onSaved={() => {
+            setCreating(false)
+            setEditing(null)
+            onReload()
+          }}
+        />
+      )}
+    </GlassCard>
+  )
+}
+
+function ProductForm({
+  initial,
+  onClose,
+  onSaved,
+}: {
+  initial: Product | null
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [form, setForm] = useState({
+    code: initial?.code ?? '',
+    name: initial?.name ?? '',
+    category: initial?.category ?? 'General',
+    unit: initial?.unit ?? '',
+    description: initial?.description ?? '',
+    status: initial?.status ?? 'Active',
+  })
+  const [saving, setSaving] = useState(false)
+  const toast = useToast()
+
+  const submit = async () => {
+    if (!form.code.trim()) {
+      toast.error('Product code is required')
+      return
+    }
+    if (!form.name.trim()) {
+      toast.error('Product name is required')
+      return
+    }
+    setSaving(true)
+    try {
+      const payload = {
+        code: form.code.trim().toUpperCase(),
+        name: form.name.trim(),
+        category: form.category.trim() || 'General',
+        unit: form.unit.trim(),
+        description: form.description.trim(),
+        status: form.status,
+      }
+      if (initial) await apiPut(`/api/products/${initial.id}`, payload)
+      else await apiPost('/api/products', payload)
+      toast.success(initial ? 'Product updated' : 'Product added')
+      emitCrossModule('serviceMatrix', initial ? 'update' : 'create', initial?.id)
+      onSaved()
+    } catch (e) {
+      toast.error('Save failed', (e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={initial ? `Edit product ${initial.code}` : 'Add product'}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="Code" required>
+          <input className="input font-mono" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="e.g. SUR-DRAFT" />
+        </Field>
+        <Field label="Product name" required>
+          <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Draft Survey" />
+        </Field>
+        <Field label="Category">
+          <input className="input" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="e.g. Surveying" />
+        </Field>
+        <Field label="Unit">
+          <input className="input" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} placeholder="e.g. survey, trip, litre" />
+        </Field>
+        <Field label="Status">
+          <Select className="input" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as 'Active' | 'Inactive' })}>
+            <option value="Active">Active</option>
+            <option value="Inactive">Inactive</option>
+          </Select>
+        </Field>
+        <div className="sm:col-span-2">
+          <Field label="Description">
+            <textarea className="input min-h-16" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+          </Field>
+        </div>
+      </div>
+    </Modal>
   )
 }
 
@@ -930,18 +1176,25 @@ function CostPanel({ costs, onReload }: { costs: CostElement[]; onReload: () => 
             <tr>
               <th>Code</th>
               <th>Name</th>
-              <th className="text-right">Actions</th>
+              <th className="text-right action-cell">Actions</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((c) => (
-              <tr key={c.code}>
+              <tr
+                key={c.code}
+                className="row-clickable"
+                tabIndex={0}
+                title="Open cost element"
+                onClick={() => setEditing(c)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditing(c) } }}
+              >
                 <td className="font-semibold">{c.code}</td>
                 <td>{c.name ?? '—'}</td>
-                <td>
+                <td className="action-cell">
                   <div className="flex justify-end gap-1">
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Edit ${c.code}`} onClick={() => setEditing(c)}><Pencil size={14} /></button>
-                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Delete ${c.code}`} onClick={() => remove(c)}><Trash2 size={14} className="text-[var(--danger)]" /></button>
+                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Edit ${c.code}`} onClick={(e) => { e.stopPropagation(); setEditing(c) }}><Pencil size={14} className="text-[var(--accent)]" /></button>
+                    <button type="button" className="btn btn-ghost" style={{ padding: '0.4rem 0.6rem' }} aria-label={`Delete ${c.code}`} onClick={(e) => { e.stopPropagation(); remove(c) }}><Trash2 size={14} className="text-[var(--danger)]" /></button>
                   </div>
                 </td>
               </tr>
@@ -964,7 +1217,7 @@ function CostPanel({ costs, onReload }: { costs: CostElement[]; onReload: () => 
 function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSettings: Dispatch<SetStateAction<Setting[]>> }) {
   const toast = useToast()
   const [saving, setSaving] = useState(false)
-  const keys = ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit']
+  const keys = useMemo(() => ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit'], [])
   const meta: Record<string, { label: string; hint: string; numeric?: boolean; toggle?: boolean }> = {
     auto_approve_limit: { label: 'Auto-approve below (Rs)', hint: 'Invoices under this amount skip manual approval', numeric: true },
     require_second_approval: { label: 'Require second approval above limit', hint: 'High-value invoices need two sign-offs', toggle: true },
@@ -972,17 +1225,20 @@ function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSett
     po_auto_generate: { label: 'Auto-generate payment order on approval', hint: 'Create a PO the moment an invoice is approved', toggle: true },
     notify_on_submit: { label: 'Notify approvers on submit', hint: 'Push a notification when an invoice enters the queue', toggle: true },
   }
-  const defaults: Record<string, string> = {
-    auto_approve_limit: '50000',
-    require_second_approval: 'true',
-    approval_sla_hours: '48',
-    po_auto_generate: 'true',
-    notify_on_submit: 'true',
-  }
+  const defaults = useMemo<Record<string, string>>(
+    () => ({
+      auto_approve_limit: '0',
+      require_second_approval: 'false',
+      approval_sla_hours: '48',
+      po_auto_generate: 'true',
+      notify_on_submit: 'true',
+    }),
+    [],
+  )
   const merged = useMemo(() => {
     const map = new Map(settings.map((s) => [s.key, s.value]))
     return keys.map((k) => ({ key: k, value: map.get(k) ?? defaults[k] }))
-  }, [settings])
+  }, [settings, keys, defaults])
 
   const setSetting = (key: string, value: string) =>
     setSettings((prev) => prev.map((s) => (s.key === key ? { ...s, value } : s)))
@@ -1046,7 +1302,7 @@ function AlertsPanel({
 }) {
   const toast = useToast()
   const [saving, setSaving] = useState(false)
-  const keys = ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email']
+  const keys = useMemo(() => ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email'], [])
   const meta: Record<string, { label: string; hint: string; numeric?: boolean; toggle?: boolean }> = {
     alert_budget_breach: { label: 'Budget breach alerts', hint: 'Warn when a cost element passes its budget', toggle: true },
     alert_pending_aging: { label: 'Pending invoice aging alerts', hint: 'Flag invoices stuck in the queue', toggle: true },
@@ -1054,17 +1310,20 @@ function AlertsPanel({
     alert_threshold_pct: { label: 'Alert threshold (%)', hint: 'Utilization level that triggers a warning', numeric: true },
     digest_email: { label: 'Weekly digest email', hint: 'Send a finance summary every Monday', toggle: true },
   }
-  const defaults: Record<string, string> = {
-    alert_budget_breach: 'true',
-    alert_pending_aging: 'true',
-    alert_contract_expiry: 'true',
-    alert_threshold_pct: '90',
-    digest_email: 'true',
-  }
+  const defaults = useMemo<Record<string, string>>(
+    () => ({
+      alert_budget_breach: 'true',
+      alert_pending_aging: 'true',
+      alert_contract_expiry: 'true',
+      alert_threshold_pct: '90',
+      digest_email: 'true',
+    }),
+    [],
+  )
   const merged = useMemo(() => {
     const map = new Map(settings.map((s) => [s.key, s.value]))
     return keys.map((k) => ({ key: k, value: map.get(k) ?? defaults[k] }))
-  }, [settings])
+  }, [settings, keys, defaults])
 
   const setSetting = (key: string, value: string) =>
     setSettings((prev) => prev.map((s) => (s.key === key ? { ...s, value } : s)))
@@ -1158,7 +1417,7 @@ function SettingsPanel({
   const toast = useToast()
   const visible = mail ? settings.filter((s) => keys.includes(s.key)) : [
     ...settings.filter((s) => keys.includes(s.key)),
-    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
+    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && !WORKFLOW_KEYS.includes(s.key as typeof WORKFLOW_KEYS[number]) && !ALERT_KEYS.includes(s.key as typeof ALERT_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
   ]
 
   const setSetting = (key: string, value: string) =>
@@ -1182,7 +1441,7 @@ function SettingsPanel({
       <div className="space-y-5">
         {visible.map((s) => {
           const meta = SETTING_META[s.key] ?? { label: s.key }
-          if (RULE_KEYS.includes(s.key as typeof RULE_KEYS[number])) {
+          if (TOGGLE_KEYS.includes(s.key as typeof TOGGLE_KEYS[number])) {
             return (
               <div key={s.key} className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] px-4 py-3">
                 <div>
@@ -1193,7 +1452,11 @@ function SettingsPanel({
               </div>
             )
           }
-          const numeric = s.key === 'maximum_invoice_amount' || s.key === 'expiring_threshold_days'
+          const numeric =
+            s.key === 'maximum_invoice_amount' ||
+            s.key === 'expiring_threshold_days' ||
+            s.key === 'auto_approve_limit' ||
+            s.key === 'approval_sla_hours'
           return (
             <Field key={s.key} label={meta.label} hint={meta.hint}>
               {mail || meta.rows ? (
@@ -1659,11 +1922,24 @@ function FyLockCard() {
   )
 }
 
-function ServiceForm({ initial, costs, onClose, onSaved }: { initial: ServiceMatrix | null; costs: CostElement[]; onClose: () => void; onSaved: () => void }) {
+function ServiceForm({
+  initial,
+  products,
+  costs,
+  onClose,
+  onSaved,
+}: {
+  initial: ServiceMatrix | null
+  products: Product[]
+  costs: CostElement[]
+  onClose: () => void
+  onSaved: () => void
+}) {
   const [form, setForm] = useState({
     t1: initial?.t1 ?? '',
     t2: initial?.t2 ?? '',
     t3: initial?.t3 ?? '',
+    product_id: initial?.product_id ?? '',
     cost_element: initial?.cost_element ?? '',
     tanker_required: initial?.tanker_required ?? false,
     trips: initial?.trips ?? false,
@@ -1683,6 +1959,7 @@ function ServiceForm({ initial, costs, onClose, onSaved }: { initial: ServiceMat
       t1: form.t1.trim(),
       t2: form.t2.trim() || null,
       t3: form.t3.trim() || null,
+      product_id: form.product_id || null,
       cost_element: form.cost_element || null,
       tanker_required: form.tanker_required,
       trips: form.trips,
@@ -1712,6 +1989,27 @@ function ServiceForm({ initial, costs, onClose, onSaved }: { initial: ServiceMat
         <Field label="T1" required><input className="input" value={form.t1} onChange={(e) => setForm({ ...form, t1: e.target.value })} /></Field>
         <Field label="T2"><input className="input" value={form.t2} onChange={(e) => setForm({ ...form, t2: e.target.value })} /></Field>
         <Field label="T3"><input className="input" value={form.t3} onChange={(e) => setForm({ ...form, t3: e.target.value })} /></Field>
+        <div className="sm:col-span-3">
+          <Field
+            label="Product"
+            hint="Invoice entry shows this product for the matching Type / Service / Detail combination."
+          >
+            <Select
+              className="input"
+              value={form.product_id}
+              onChange={(e) => setForm({ ...form, product_id: e.target.value })}
+            >
+              <option value="">No product linked</option>
+              {products
+                .filter((p) => p.status === 'Active' || p.id === form.product_id)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {p.name}
+                  </option>
+                ))}
+            </Select>
+          </Field>
+        </div>
         <div className="sm:col-span-3">
           <Field label="Cost element">
             <Select className="input" value={form.cost_element} onChange={(e) => setForm({ ...form, cost_element: e.target.value })}>

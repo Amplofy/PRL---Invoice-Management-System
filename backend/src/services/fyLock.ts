@@ -159,7 +159,8 @@ export function writeBlockedForPayment(
   serviceFrom?: string | null,
 ): string | null {
   const budgetDate = String(serviceFrom ?? '').trim() || dateStr
-  if (closedFyOf(budgetDate) && String(invoiceStatus ?? '') !== 'Paid') return null
+  const accrualOpen = invoiceStatus === 'Pending' || invoiceStatus === 'Approved'
+  if (closedFyOf(budgetDate) && accrualOpen) return null
   return writeBlocked(userKey, budgetDate)
 }
 

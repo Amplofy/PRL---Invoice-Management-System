@@ -137,6 +137,8 @@ export function InvoiceValueChart({
   const activePt = points[active]
   const ticks = [0, 0.5, 1]
   const yTicks = ticks.map((t) => ({ t, y: pad.t + innerH * (1 - t), v: max * t }))
+  const avg = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
+  const avgY = pad.t + innerH - (avg / max) * innerH
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (n === 0) return
@@ -173,8 +175,9 @@ export function InvoiceValueChart({
       <svg className="ivc-svg" viewBox={`0 0 ${size.w} ${size.h}`}>
         <defs>
           <linearGradient id={`ivc-fill-${uid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={color} stopOpacity="0.28" />
-            <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+            <stop offset="0%" stopColor={color} stopOpacity="0.42" />
+            <stop offset="52%" stopColor={color} stopOpacity="0.14" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.01" />
           </linearGradient>
         </defs>
         {yTicks.map((tick) => (
@@ -185,6 +188,14 @@ export function InvoiceValueChart({
             </text>
           </g>
         ))}
+        {avg > 0 && (
+          <g className="ivc-avg">
+            <line x1={pad.l} x2={size.w - pad.r} y1={avgY} y2={avgY} />
+            <text x={size.w - pad.r} y={avgY - 6} textAnchor="end">
+              avg {axisRs(avg)}
+            </text>
+          </g>
+        )}
         <path d={area} fill={`url(#ivc-fill-${uid})`} className="ivc-fill" />
         <path
           ref={pathRef}

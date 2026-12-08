@@ -1,4 +1,4 @@
-import { invoiceBudgetFy, isClosedFiscalYear } from './fiscal'
+import { invoiceBudgetFy, isAccrualOpenStatus, isClosedFiscalYear } from './fiscal'
 import { invoiceApprovedAmount, poReleasedAmount } from './paymentOrder'
 
 export const RELEASED_VIA = [
@@ -27,7 +27,7 @@ export function isUnpaidPriorYearInvoice(
 ): boolean {
   const fy = invoiceBudgetFy(invoice)
   if (!fy || !isClosedFiscalYear(fy, asOf)) return false
-  return String(invoice.status ?? '') !== 'Paid'
+  return isAccrualOpenStatus(invoice.status)
 }
 
 export function invoiceAccrualAmount(inv: { amount?: unknown; approved_amount?: unknown }): number {
@@ -50,7 +50,13 @@ export interface AccrualPo {
   status?: unknown
   released_amount?: unknown
   amount?: unknown
-  invoices?: { invoice_date?: string | null; service_from?: string | null; service_to?: string | null } | null
+  invoices?: {
+    invoice_date?: string | null
+    service_from?: string | null
+    service_to?: string | null
+    amount?: unknown
+    approved_amount?: unknown
+  } | null
 }
 
 export interface AccrualSnapshot {
@@ -69,20 +75,26 @@ export function accrualForFy(
   paymentOrders: AccrualPo[],
   override: number | null,
 ): AccrualSnapshot {
+  const round = (value: number) => Math.round(value * 100) / 100
   const ofFy = invoices.filter((i) => invoiceBudgetFy(i) === fy)
-  const unpaid = ofFy
-    .filter((i) => String(i.status ?? '') !== 'Paid')
-    .reduce((s, i) => s + invoiceAccrualAmount(i), 0)
-  const consumed = paymentOrders.reduce((s, p) => {
-    if (invoiceBudgetFy(p.invoices ?? {}) !== fy) return s
-    return s + poReleasedAmount(p)
-  }, 0)
-  const computed = unpaid + consumed
-  const secured = override != null && Number.isFinite(override) ? Number(override) : computed
-  return { fy, unpaid, consumed, computed, override, secured, balance: secured - consumed }
+  const unpaid = round(
+    ofFy
+      .filter((i) => isAccrualOpenStatus(i.status))
+      .reduce((s, i) => s + invoiceAccrualAmount(i), 0),
+  )
+  const consumed = round(
+    paymentOrders.reduce((s, p) => {
+      if (invoiceBudgetFy(p.invoices ?? {}) !== fy) return s
+      return s + poReleasedAmount(p)
+    }, 0),
+  )
+  const computed = round(unpaid + consumed)
+  const secured = override != null && Number.isFinite(override) ? round(Number(override)) : computed
+  return { fy, unpaid, consumed, computed, override, secured, balance: round(secured - consumed) }
 }
 
 export function isBudgetIncrease(previous: number | undefined, next: number): boolean {
-  const prev = Number(previous ?? 0) || 0
-  return prev > 0 && next > prev
+  const round = (value: number) => Math.round(value * 100) / 100
+  const prev = round(Number(previous ?? 0) || 0)
+  return prev > 0 && round(next) > prev
 }

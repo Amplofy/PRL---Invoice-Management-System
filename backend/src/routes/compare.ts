@@ -1,15 +1,12 @@
 import { Router } from 'express'
-import multer from 'multer'
 import { getSupabase } from '../config/supabase.js'
-import { authRequired } from '../middleware/auth.js'
+import { authRequired, requirePermission } from '../middleware/auth.js'
+import { upload } from '../middleware/upload.js'
 import { parseFileGroups } from '../services/parse.js'
 import { inferColumns } from '../services/parseTable.js'
 import { sendEmail, renderTemplate, textToHtml, mailServiceConfigured } from '../services/emailService.js'
-import { getUploadedFile } from './uploads.js'
 import { getSetting } from '../services/settingsService.js'
 import { audit } from '../services/auditService.js'
-
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } })
 
 export const compareRouter = Router()
 
@@ -18,13 +15,13 @@ export const compareRouter = Router()
  * rows + inferred column names for the client-side mapping wizard. Accepts
  * csv / xlsx / xls / pdf.
  */
-compareRouter.post('/parse', authRequired, upload.single('file'), async (req, res, next) => {
+compareRouter.post('/parse', authRequired, requirePermission('compare.data'), upload.single('file'), async (req, res, next) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'No file uploaded' })
       return
     }
-    const { format, groups } = await parseFileGroups({
+    const { format, groups, document } = await parseFileGroups({
       buffer: req.file.buffer,
       originalname: req.file.originalname,
     })
@@ -37,7 +34,14 @@ compareRouter.post('/parse', authRequired, upload.single('file'), async (req, re
         rows: g.rows,
         columns: inferColumns(g.rows),
         warnings: g.warnings ?? [],
+        source: g.source,
+        confidence: g.confidence,
+        pageNumber: g.pageNumber,
+        tableNumber: g.tableNumber,
+        textPreview: g.textPreview,
+        truncated: g.truncated,
       })),
+      document,
     })
   } catch (err) {
     next(err)
@@ -49,7 +53,7 @@ compareRouter.post('/parse', authRequired, upload.single('file'), async (req, re
  * diffing all happen in the browser). Stored so discrepancy emails can
  * reference it later.
  */
-compareRouter.post('/', authRequired, async (req, res, next) => {
+compareRouter.post('/', authRequired, requirePermission('compare.data'), async (req, res, next) => {
   try {
     const { baseFileName, compareFileName, joinKey, columns, tolerance, mismatches, missingInCompare, missingInBase, summary } =
       req.body as {
@@ -83,8 +87,7 @@ compareRouter.post('/', authRequired, async (req, res, next) => {
       .select('id')
       .single()
     if (error || !comparison) {
-      res.status(500).json({ error: `Failed to store comparison: ${error?.message}` })
-      return
+      throw new Error(`Failed to store comparison: ${error?.message}`)
     }
 
     const rows = [
@@ -129,7 +132,7 @@ compareRouter.post('/', authRequired, async (req, res, next) => {
   }
 })
 
-compareRouter.get('/:id/results', authRequired, async (req, res, next) => {
+compareRouter.get('/:id/results', authRequired, requirePermission('compare.data'), async (req, res, next) => {
   try {
     const { id } = req.params
     const supabase = getSupabase()
@@ -166,7 +169,7 @@ compareRouter.get('/:id/results', authRequired, async (req, res, next) => {
   }
 })
 
-compareRouter.post('/:id/send-discrepancy', authRequired, async (req, res, next) => {
+compareRouter.post('/:id/send-discrepancy', authRequired, requirePermission('compare.data'), requirePermission('followup.send'), async (req, res, next) => {
   try {
     const { id } = req.params
     const { vendorId, notes, subjectOverride, bodyOverride } = req.body as {
@@ -248,8 +251,7 @@ compareRouter.post('/:id/send-discrepancy', authRequired, async (req, res, next)
     })
 
     if (emailResult.error) {
-      res.status(500).json({ error: `Email failed: ${emailResult.error}` })
-      return
+      throw new Error(`Email failed: ${emailResult.error}`)
     }
     res.json({ ok: true, recipient: vendor.email })
   } catch (err) {

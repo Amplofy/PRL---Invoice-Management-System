@@ -1,10 +1,14 @@
-import * as XLSX from 'xlsx'
+import type { Worksheet } from 'exceljs'
+import type { LocalPdfDocument, LocalPdfGroup } from './pdfLocal'
+export type { LocalPdfDocument } from './pdfLocal'
+
 
 export interface ParsedSheet {
   name: string
   rowCount: number
   matrix: unknown[][]
   hiddenCols: string[]
+  truncated?: boolean
 }
 
 export interface ParsedWorkbook {
@@ -17,6 +21,12 @@ export interface LocalParsedGroup {
   rows: Record<string, unknown>[]
   columns: string[]
   warnings?: string[]
+  source?: 'table' | 'text' | 'ocr' | 'lines' | 'empty' | 'sheet' | 'csv'
+  confidence?: number
+  pageNumber?: number
+  tableNumber?: number
+  textPreview?: string
+  truncated?: boolean
 }
 
 export interface SourceColumn {
@@ -38,27 +48,46 @@ export function colLetter(idx: number): string {
   return s
 }
 
-const DATE_TEXT = /^\d{4}-\d{2}-\d{2}$/
+type ExcelCell = {
+  value: unknown
+}
 
-/**
- * Raw cell values with date-formatted cells rendered as YYYY-MM-DD.
- *
- * Dates are kept as their stored Excel serial (`raw`) and never read through
- * `cellDates`, which builds local-time Date objects that can land on the
- * neighbouring day. The second pass only supplies readable text; the value
- * still comes from the serial, so nothing is moved by the browser timezone.
- */
-function readSheetMatrix(ws: XLSX.WorkSheet): unknown[][] {
-  const base = { header: 1, defval: '', blankrows: false } as const
-  const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { ...base, raw: true })
-  const display = XLSX.utils.sheet_to_json<unknown[]>(ws, { ...base, raw: false, dateNF: 'yyyy-mm-dd' })
-  return raw.map((row, r) =>
-    row.map((cell, c) => {
-      if (typeof cell !== 'number') return cell
-      const text = display[r]?.[c]
-      return typeof text === 'string' && DATE_TEXT.test(text.trim()) ? text.trim() : cell
-    }),
-  )
+function cellValue(cell: ExcelCell): unknown {
+  const value = cell.value
+  if (value === null || value === undefined) return ''
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10)
+  }
+  if (typeof value === 'object') {
+    const shaped = value as { richText?: Array<{ text: string }>; text?: string; result?: unknown; error?: unknown }
+    if (shaped.richText) return shaped.richText.map((part) => part.text).join('')
+    if (shaped.text !== undefined) return shaped.text
+    if ('result' in shaped) {
+      const result = shaped.result
+      if (result === null || result === undefined) return ''
+      if (result instanceof Date) return result.toISOString().slice(0, 10)
+      return result
+    }
+    if ('error' in shaped) return ''
+  }
+  return value
+}
+
+const MAX_ROWS = 50_000
+const MAX_COLS = 200
+
+function readSheetMatrix(sheet: Worksheet): { matrix: unknown[][]; truncated: boolean } {
+  const matrix: unknown[][] = []
+  const lastRow = Math.min(sheet.rowCount, MAX_ROWS)
+  const lastCol = Math.min(sheet.columnCount, MAX_COLS)
+  for (let rowNumber = 1; rowNumber <= lastRow; rowNumber += 1) {
+    const row = sheet.getRow(rowNumber)
+    const values: unknown[] = []
+    for (let col = 1; col <= lastCol; col += 1) values.push(cellValue(row.getCell(col)))
+    if (values.every((value) => String(value ?? '').trim() === '')) continue
+    matrix.push(values)
+  }
+  return { matrix, truncated: sheet.rowCount > MAX_ROWS || sheet.columnCount > MAX_COLS }
 }
 
 export async function readWorkbook(file: File): Promise<ParsedWorkbook> {
@@ -70,18 +99,17 @@ export async function readWorkbook(file: File): Promise<ParsedWorkbook> {
       sheets: [{ name: 'Sheet1', rowCount: matrix.length, matrix, hiddenCols: [] }],
     }
   }
-  const wb = XLSX.read(buf, { dense: false })
+  const ExcelJS = (await import('exceljs')).default
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buf)
   const sheets: ParsedSheet[] = []
-  for (const name of wb.SheetNames) {
-    const ws = wb.Sheets[name]
-    if (!ws) continue
-    const matrix = readSheetMatrix(ws)
+  for (const ws of wb.worksheets) {
+    const { matrix, truncated } = readSheetMatrix(ws)
     const hidden: string[] = []
-    const cols = (ws['!cols'] ?? []) as Array<{ hidden?: boolean } | undefined>
-    cols.forEach((c, i) => {
-      if (c?.hidden) hidden.push(colLetter(i))
-    })
-    sheets.push({ name, rowCount: matrix.length, matrix, hiddenCols: hidden })
+    for (let col = 1; col <= Math.min(ws.columnCount, MAX_COLS); col += 1) {
+      if (ws.getColumn(col).hidden) hidden.push(colLetter(col - 1))
+    }
+    sheets.push({ name: ws.name, rowCount: matrix.length, matrix, hiddenCols: hidden, truncated })
   }
   return { sheets }
 }
@@ -231,15 +259,15 @@ export function dataRows(matrix: unknown[][], headerRowIdx: number): Record<stri
 /** Browser-side CSV/XLSX/XLS parse used by demo mode (files never leave the device). */
 export async function parseLocalGroups(file: File): Promise<{
   fileName: string
-  format: 'csv' | 'xlsx'
-  groups: LocalParsedGroup[]
+  format: 'csv' | 'xlsx' | 'pdf'
+  groups: LocalPdfGroup[] | LocalParsedGroup[]
+  document?: LocalPdfDocument
 }> {
   const name = file.name
   const lower = name.toLowerCase()
   if (lower.endsWith('.pdf')) {
-    throw new Error(
-      'PDF comparison needs a signed-in session (server parser). Drop CSV, XLSX or XLS to compare locally.',
-    )
+    const { parseLocalPdf } = await import('./pdfLocal')
+    return parseLocalPdf(file)
   }
   const wb = await readWorkbook(file)
   const groups = wb.sheets
@@ -251,7 +279,14 @@ export async function parseLocalGroups(file: File): Promise<{
         rowCount: rows.length,
         rows,
         columns: rows.length > 0 ? Object.keys(rows[0]!) : [],
-        warnings: rows.length === 0 ? ['This sheet is empty.'] : undefined,
+        warnings: s.truncated
+          ? ['Only the first 50,000 rows and 200 columns were read.']
+          : rows.length === 0
+            ? ['This sheet is empty.']
+            : undefined,
+        source: 'sheet' as const,
+        confidence: rows.length > 0 ? 0.99 : 0.2,
+        truncated: s.truncated,
       }
     })
   if (groups.every((g) => g.rows.length === 0)) throw new Error('No readable rows found in the file')

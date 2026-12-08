@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom'
 import { ThemeProvider } from './theme'
 import { ToastProvider } from './components/ui/Toast'
@@ -9,21 +9,21 @@ import BootScreen from './components/ui/BootScreen'
 import AppShell from './components/AppShell'
 import AuthGuard from './components/AuthGuard'
 import LoginPage from './pages/LoginPage'
-import DashboardPage from './pages/DashboardPage'
-import InvoicesPage from './pages/InvoicesPage'
-import InvoiceWorkspacePage from './pages/InvoiceWorkspacePage'
-import WorkflowPage from './pages/WorkflowPage'
-import ApprovalsPage from './pages/ApprovalsPage'
-import PaymentOrdersPage from './pages/PaymentOrdersPage'
-import PoHistoryPage from './pages/PoHistoryPage'
-import ContractsPage from './pages/ContractsPage'
-import ReportsPage from './pages/ReportsPage'
-import AuditLogPage from './pages/AuditLogPage'
-import ImportPage from './pages/ImportPage'
-import FollowupsPage from './pages/FollowupsPage'
-import DeltaAnalystPage from './pages/DeltaAnalystPage'
-import AdminPage from './pages/AdminPage'
-import UsersPage from './pages/UsersPage'
+const DashboardPage = lazy(() => import('./pages/DashboardPage'))
+const InvoicesPage = lazy(() => import('./pages/InvoicesPage'))
+const InvoiceWorkspacePage = lazy(() => import('./pages/InvoiceWorkspacePage'))
+const WorkflowPage = lazy(() => import('./pages/WorkflowPage'))
+const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage'))
+const PaymentOrdersPage = lazy(() => import('./pages/PaymentOrdersPage'))
+const PoHistoryPage = lazy(() => import('./pages/PoHistoryPage'))
+const ContractsPage = lazy(() => import('./pages/ContractsPage'))
+const ReportsPage = lazy(() => import('./pages/ReportsPage'))
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage'))
+const ImportPage = lazy(() => import('./pages/ImportPage'))
+const FollowupsPage = lazy(() => import('./pages/FollowupsPage'))
+const DeltaAnalystPage = lazy(() => import('./pages/DeltaAnalystPage'))
+const AdminPage = lazy(() => import('./pages/AdminPage'))
+const UsersPage = lazy(() => import('./pages/UsersPage'))
 
 function ProtectedLayout() {
   return (
@@ -52,6 +52,12 @@ function ProtectedUsersLayout() {
         <Outlet />
       </AppShell>
     </AuthGuard>
+  )
+}
+
+function PermissionLayout({ anyPermission, children }: { anyPermission: string[]; children: ReactNode }) {
+  return (
+    <AuthGuard anyPermission={anyPermission}>{children}</AuthGuard>
   )
 }
 
@@ -90,22 +96,23 @@ export default function App() {
           <MasterAccessProvider>
             {booting && <BootScreen onDone={() => setBooting(false)} />}
             <BrowserRouter>
+            <Suspense fallback={<div className="flex h-screen items-center justify-center text-sm text-[var(--text-muted)]">Loading…</div>}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/" element={<ProtectedLayout />}>
                 <Route index element={<DashboardPage />} />
                 <Route path="control-tower" element={<DashboardPage />} />
-                <Route path="invoices" element={<InvoicesPage />} />
-                <Route path="invoices/:id" element={<InvoiceWorkspacePage />} />
-                <Route path="workflow" element={<WorkflowPage />} />
-                <Route path="approvals" element={<ApprovalsPage />} />
-                <Route path="payment-orders" element={<PaymentOrdersPage />} />
-                <Route path="po-history" element={<PoHistoryPage />} />
-                <Route path="contracts" element={<ContractsPage />} />
-                <Route path="reports" element={<ReportsPage />} />
-                <Route path="audit-log" element={<AuditLogPage />} />
-                <Route path="followups" element={<FollowupsPage />} />
-                <Route path="delta" element={<DeltaAnalystPage />} />
+                <Route path="invoices" element={<PermissionLayout anyPermission={['invoice.view']}><InvoicesPage /></PermissionLayout>} />
+                <Route path="invoices/:id" element={<PermissionLayout anyPermission={['invoice.view']}><InvoiceWorkspacePage /></PermissionLayout>} />
+                <Route path="workflow" element={<PermissionLayout anyPermission={['invoice.view']}><WorkflowPage /></PermissionLayout>} />
+                <Route path="approvals" element={<PermissionLayout anyPermission={['invoice.approve']}><ApprovalsPage /></PermissionLayout>} />
+                <Route path="payment-orders" element={<PermissionLayout anyPermission={['po.approve', 'po.generate']}><PaymentOrdersPage /></PermissionLayout>} />
+                <Route path="po-history" element={<PermissionLayout anyPermission={['po.approve', 'po.generate', 'reports.view']}><PoHistoryPage /></PermissionLayout>} />
+                <Route path="contracts" element={<PermissionLayout anyPermission={['contract.view']}><ContractsPage /></PermissionLayout>} />
+                <Route path="reports" element={<PermissionLayout anyPermission={['reports.view']}><ReportsPage /></PermissionLayout>} />
+                <Route path="audit-log" element={<PermissionLayout anyPermission={['audit.view']}><AuditLogPage /></PermissionLayout>} />
+                <Route path="followups" element={<PermissionLayout anyPermission={['followup.send']}><FollowupsPage /></PermissionLayout>} />
+                <Route path="delta" element={<PermissionLayout anyPermission={['compare.data']}><DeltaAnalystPage /></PermissionLayout>} />
                 <Route path="power-graph" element={<Navigate to="/reports?pg=1" replace />} />
               </Route>
               <Route path="/admin" element={<ProtectedAdminLayout />}>
@@ -119,6 +126,7 @@ export default function App() {
               </Route>
               <Route path="*" element={<Navigate to="/control-tower" replace />} />
             </Routes>
+            </Suspense>
           </BrowserRouter>
           </MasterAccessProvider>
           </FyLockProvider>

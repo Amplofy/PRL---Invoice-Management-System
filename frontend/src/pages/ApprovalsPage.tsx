@@ -33,6 +33,7 @@ interface ApprovalInvoice {
   t1: string | null
   t2: string | null
   t3: string | null
+  product?: string | null
   location?: string | null
   tanker_name: string | null
   contracts: { contract_no: string | null; service: string | null; vendors: Array<{ name: string | null; email: string | null }> | null } | null
@@ -106,10 +107,16 @@ export default function ApprovalsPage() {
   const approve = async (inv: ApprovalInvoice) => {
     if (!(await guardWrite(invoiceBudgetDate(inv)))) return
     try {
-      const res = await apiPost<{ invoice: ApprovalInvoice; po?: { id: string } | null }>(
+      const res = await apiPost<{ invoice: ApprovalInvoice; po?: { id: string } | null; requiresSecondApproval?: boolean }>(
         `/api/invoices/${inv.id}/approve`,
         {},
       )
+      if (res.requiresSecondApproval) {
+        toast.info('First approval recorded', 'A different approver must give the second approval')
+        load()
+        emitCrossModule('invoice', 'update', inv.id)
+        return
+      }
       toast.success(
         `Invoice ${inv.invoice_no ?? ''} approved`,
         res.po ? 'Payment order generated automatically' : undefined,
@@ -130,7 +137,7 @@ export default function ApprovalsPage() {
   const filtered = useMemo(() => {
     const q = search.toLowerCase()
     return pending.filter((i) =>
-      `${i.invoice_no ?? ''} ${vendorOf(i)} ${contractOf(i)} ${serviceOf(i)} ${i.t1 ?? ''} ${i.t2 ?? ''} ${i.t3 ?? ''} ${i.location ?? ''}`.toLowerCase().includes(q),
+      `${i.invoice_no ?? ''} ${vendorOf(i)} ${contractOf(i)} ${serviceOf(i)} ${i.t1 ?? ''} ${i.t2 ?? ''} ${i.t3 ?? ''} ${i.product ?? ''} ${i.location ?? ''}`.toLowerCase().includes(q),
     )
   }, [pending, search])
 
@@ -149,6 +156,8 @@ export default function ApprovalsPage() {
                 ? String(vendorOf(row))
                 : key === 't1'
                   ? String(row.t1 ?? '')
+                  : key === 'product'
+                    ? String(row.product ?? '')
                 : String(row.invoice_no ?? ''),
       ),
     [filtered, sortBy, sortDir],
@@ -174,6 +183,7 @@ export default function ApprovalsPage() {
           { key: 'Type', header: 'Type', width: 16 },
           { key: 'Service', header: 'Service', width: 18 },
           { key: 'Detail', header: 'Detail', width: 18 },
+          { key: 'Product', header: 'Product', width: 20 },
           { key: 'Location', header: 'Location', width: 16 },
           { key: 'Tanker', header: 'Tanker', width: 14 },
           { key: 'Amount (Rs)', header: 'Amount (Rs)', kind: 'money', width: 16 },
@@ -193,6 +203,7 @@ export default function ApprovalsPage() {
             Type: i.t1 ?? '',
             Service: i.t2 ?? '',
             Detail: i.t3 ?? '',
+            Product: i.product ?? '',
             Location: i.location ?? '',
             Tanker: i.tanker_name ?? '',
             'Amount (Rs)': Number(i.amount ?? 0),
@@ -297,6 +308,7 @@ export default function ApprovalsPage() {
                   {inv.t1 && <span>Type: <b className="text-[var(--text)]">{inv.t1}</b></span>}
                   {inv.t2 && <span>Service: <b className="text-[var(--text)]">{inv.t2}</b></span>}
                   {inv.t3 && <span>Detail: <b className="text-[var(--text)]">{inv.t3}</b></span>}
+                  {inv.product && <span>Product: <b className="text-[var(--text)]">{inv.product}</b></span>}
                   {inv.location && <span>Location: <b className="text-[var(--text)]">{inv.location}</b></span>}
                   {inv.tanker_name && <span>Tanker: {inv.tanker_name}</span>}
                 </div>

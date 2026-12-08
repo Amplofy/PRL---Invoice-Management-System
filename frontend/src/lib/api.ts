@@ -14,6 +14,15 @@ export class ApiError extends Error {
 }
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? ''
+export const MASTER_TOKEN_KEY = 'prl-eoms-master-token'
+
+function masterToken(): string | null {
+  try {
+    return sessionStorage.getItem(MASTER_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
 
 async function request<T>(
   path: string,
@@ -27,6 +36,8 @@ async function request<T>(
     ...(options.headers ?? {}),
   }
   if (token) headers.Authorization = `Bearer ${token}`
+  const master = masterToken()
+  if (master) headers['X-Master-Access'] = master
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
 
   const res = await fetch(`${API_BASE}${path}`, {
@@ -68,6 +79,8 @@ export async function apiUpload<T>(path: string, formData: FormData): Promise<T>
   const token = await getSessionToken()
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
+  const master = masterToken()
+  if (master) headers['X-Master-Access'] = master
 
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',

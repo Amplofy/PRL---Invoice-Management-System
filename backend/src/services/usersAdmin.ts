@@ -1,3 +1,4 @@
+import { env } from '../config/env.js'
 import { getSupabase } from '../config/supabase.js'
 import { HttpError } from '../middleware/error.js'
 import { audit } from './auditService.js'
@@ -8,6 +9,8 @@ import {
   assertCanDeleteRole,
   assertCanDeleteUser,
   assertCanRenameRole,
+  isAdminSeat,
+  isReservedRoleName,
   isSystemRole,
   mapDbError,
   normalizeEmail,
@@ -42,9 +45,48 @@ export type AuthContext = {
 }
 
 type Actor = { id?: string; email?: string }
+export type ActorContext = Actor & { role: string; permissions: string[] }
+
+function isAdminActor(actor: ActorContext | undefined): boolean {
+  return actor?.role === 'admin'
+}
+
+async function rolePermissionIds(roleId: string): Promise<string[]> {
+  const supabase = getSupabase()
+  const { data, error } = await supabase.from('role_permissions').select('permission_id').eq('role_id', roleId)
+  if (error) throw new HttpError(500, error.message)
+  return (data ?? []).map((row) => String(row.permission_id))
+}
+
+async function assertCanAssignRole(actor: ActorContext | undefined, roleId: string): Promise<void> {
+  if (isAdminActor(actor)) return
+  const target = await rolePermissionIds(roleId)
+  const held = new Set(actor?.permissions ?? [])
+  const missing = target.filter((permission) => !held.has(permission))
+  if (missing.length > 0) {
+    throw new HttpError(403, `You cannot assign a role with permissions you do not hold: ${missing[0]}`)
+  }
+}
+
+function assertCanGrantPermissions(actor: ActorContext | undefined, permissionIds: string[]): void {
+  if (isAdminActor(actor)) return
+  const held = new Set(actor?.permissions ?? [])
+  const missing = permissionIds.filter((permission) => !held.has(permission))
+  if (missing.length > 0) {
+    throw new HttpError(403, `You cannot grant permissions you do not hold: ${missing[0]}`)
+  }
+}
 
 function throwDb(error: { message?: string } | null, fallback: string): never {
-  throw new HttpError(400, mapDbError(error?.message || fallback))
+  throw new HttpError(400, mapDbError(error?.message || '', fallback))
+}
+
+function mapAuthError(message: string | undefined, fallback: string): string {
+  const text = message ?? ''
+  if (/already registered|already exists/i.test(text)) return 'A login account with this email already exists.'
+  if (/password/i.test(text)) return 'Password does not meet the requirements.'
+  if (/invalid.*email|email.*invalid/i.test(text)) return 'Enter a valid email address.'
+  return fallback
 }
 
 async function activeAdminCount(): Promise<number> {
@@ -132,7 +174,10 @@ export async function listDirectoryUsers(): Promise<DirectoryUser[]> {
   }))
 }
 
-export async function createDirectoryUser(body: Record<string, unknown>, actor?: string): Promise<DirectoryUser> {
+export async function createDirectoryUser(
+  body: Record<string, unknown>,
+  actorContext?: ActorContext,
+): Promise<DirectoryUser> {
   const username = normalizeUsername(body.username)
   const fullName = normalizeFullName(body.full_name)
   const email = normalizeEmail(body.email)
@@ -144,6 +189,7 @@ export async function createDirectoryUser(body: Record<string, unknown>, actor?:
   const supabase = getSupabase()
   const { data: role } = await supabase.from('roles').select('id').eq('id', roleId).maybeSingle()
   if (!role) throw new HttpError(400, 'Role not found')
+  await assertCanAssignRole(actorContext, roleId)
 
   const { data: created, error: authError } = await supabase.auth.admin.createUser({
     email,
@@ -153,7 +199,7 @@ export async function createDirectoryUser(body: Record<string, unknown>, actor?:
     ...(status === 'inactive' ? { ban_duration: '876000h' } : {}),
   })
   if (authError || !created.user) {
-    throw new HttpError(400, authError?.message || 'Failed to create login account')
+    throw new HttpError(400, mapAuthError(authError?.message, 'Failed to create login account'))
   }
   const authId = created.user.id
 
@@ -172,7 +218,7 @@ export async function createDirectoryUser(body: Record<string, unknown>, actor?:
       .select('*, roles(name, color)')
       .single()
     if (error || !data) throwDb(error, 'Failed to create user')
-    await audit('UserCreate', 'User', (data as DirectoryUser).id, `Created user ${username}`, actor)
+    await audit('UserCreate', 'User', (data as DirectoryUser).id, `Created user ${username}`, actorContext?.email)
     return { ...(data as DirectoryUser), can_sign_in: true }
   } catch (err) {
     await supabase.auth.admin.deleteUser(authId).catch(() => undefined)
@@ -183,10 +229,12 @@ export async function createDirectoryUser(body: Record<string, unknown>, actor?:
 export async function updateDirectoryUser(
   id: string,
   body: Record<string, unknown>,
-  actor: Actor,
-  actorLabel?: string,
+  actor: ActorContext,
 ): Promise<DirectoryUser> {
   const current = await loadDirectory(id)
+  if (isAdminSeat(current) && !isAdminActor(actor)) {
+    throw new HttpError(403, 'Only an administrator can modify an administrator account')
+  }
   const username = body.username !== undefined ? normalizeUsername(body.username) : current.username
   const fullName = body.full_name !== undefined ? normalizeFullName(body.full_name) : current.full_name
   const email = body.email !== undefined ? normalizeEmail(body.email) : current.email
@@ -207,6 +255,7 @@ export async function updateDirectoryUser(
   const supabase = getSupabase()
   const { data: role } = await supabase.from('roles').select('id').eq('id', roleId).maybeSingle()
   if (!role) throw new HttpError(400, 'Role not found')
+  await assertCanAssignRole(actor, roleId)
 
   let authId = current.auth_id
   if (!authId && password) {
@@ -217,7 +266,7 @@ export async function updateDirectoryUser(
       user_metadata: { full_name: fullName, username },
     })
     if (authError || !created.user) {
-      throw new HttpError(400, authError?.message || 'Failed to create login account')
+      throw new HttpError(400, mapAuthError(authError?.message, 'Failed to create login account'))
     }
     authId = created.user.id
   } else if (authId) {
@@ -228,7 +277,7 @@ export async function updateDirectoryUser(
     else if (current.status === 'inactive' && status === 'active') patch.ban_duration = 'none'
     if (Object.keys(patch).length) {
       const { error } = await supabase.auth.admin.updateUserById(authId, patch)
-      if (error) throw new HttpError(400, error.message)
+      if (error) throw new HttpError(400, mapAuthError(error.message, 'Failed to update login account'))
     }
     if (status === 'inactive') {
       await supabase.auth.admin.signOut(authId, 'global').catch(() => undefined)
@@ -254,13 +303,16 @@ export async function updateDirectoryUser(
     .single()
   if (error || !data) throwDb(error, 'Failed to update user')
 
-  await audit('UserUpdate', 'User', id, `Updated user ${username}`, actorLabel)
+  await audit('UserUpdate', 'User', id, `Updated user ${username}`, actor.email)
   const row = data as DirectoryUser
   return { ...row, can_sign_in: Boolean(row.auth_id) }
 }
 
-export async function deleteDirectoryUser(id: string, actor: Actor, actorLabel?: string): Promise<void> {
+export async function deleteDirectoryUser(id: string, actor: ActorContext): Promise<void> {
   const current = await loadDirectory(id)
+  if (isAdminSeat(current) && !isAdminActor(actor)) {
+    throw new HttpError(403, 'Only an administrator can delete an administrator account')
+  }
   const admins = await activeAdminCount()
   assertCanDeleteUser({ actor, target: current, activeAdminCount: admins })
 
@@ -270,17 +322,18 @@ export async function deleteDirectoryUser(id: string, actor: Actor, actorLabel?:
 
   if (current.auth_id) {
     const { error: authError } = await supabase.auth.admin.deleteUser(current.auth_id)
-    if (authError) throw new HttpError(400, authError.message)
+    if (authError) throw new HttpError(400, mapAuthError(authError.message, 'Failed to delete login account'))
   }
-  await audit('UserDelete', 'User', id, `Deleted user ${current.username}`, actorLabel)
+  await audit('UserDelete', 'User', id, `Deleted user ${current.username}`, actor.email)
 }
 
-export async function createCustomRole(body: Record<string, unknown>, actor?: string) {
+export async function createCustomRole(body: Record<string, unknown>, actor: ActorContext) {
   const name = normalizeRoleName(body.name)
   const description = String(body.description ?? '').trim()
   const color = String(body.color ?? '#60a5fa').trim() || '#60a5fa'
   const permissionIds = parsePermissionIds(body.permission_ids)
-  if (isSystemRole('', name)) throw new HttpError(400, 'That role name is reserved')
+  if (isReservedRoleName(name)) throw new HttpError(400, 'That role name is reserved')
+  assertCanGrantPermissions(actor, permissionIds)
   await permissionIdsExist(permissionIds)
 
   const supabase = getSupabase()
@@ -292,15 +345,18 @@ export async function createCustomRole(body: Record<string, unknown>, actor?: st
   if (error || !data) throwDb(error, 'Failed to create role')
 
   await replaceRolePermissions(data.id as string, permissionIds)
-  await audit('RoleCreate', 'Role', data.id as string, `Created role ${name}`, actor)
+  await audit('RoleCreate', 'Role', data.id as string, `Created role ${name}`, actor.email)
   return {
     ...data,
     role_permissions: permissionIds.map((permission_id) => ({ permission_id })),
   }
 }
 
-export async function updateCustomRole(id: string, body: Record<string, unknown>, actor?: string) {
+export async function updateCustomRole(id: string, body: Record<string, unknown>, actor: ActorContext) {
   const current = await loadRole(id)
+  if (isSystemRole(id, current.name) && !isAdminActor(actor)) {
+    throw new HttpError(403, 'Only an administrator can modify a system role')
+  }
   const nextName = body.name !== undefined ? normalizeRoleName(body.name) : current.name
   assertCanRenameRole({ roleId: id, currentName: current.name, nextName })
   const description = body.description !== undefined ? String(body.description ?? '').trim() : current.description
@@ -309,6 +365,7 @@ export async function updateCustomRole(id: string, body: Record<string, unknown>
   let permissionIds: string[] | null = null
   if (body.permission_ids !== undefined) {
     permissionIds = parsePermissionIds(body.permission_ids)
+    assertCanGrantPermissions(actor, permissionIds)
     await permissionIdsExist(permissionIds)
     if (id === ADMIN_ROLE_ID) permissionIds = await allPermissionIds()
   } else if (id === ADMIN_ROLE_ID) {
@@ -325,14 +382,17 @@ export async function updateCustomRole(id: string, body: Record<string, unknown>
   if (error || !data) throwDb(error, 'Failed to update role')
 
   if (permissionIds) await replaceRolePermissions(id, permissionIds)
-  await audit('RoleUpdate', 'Role', id, `Updated role ${nextName}`, actor)
+  await audit('RoleUpdate', 'Role', id, `Updated role ${nextName}`, actor.email)
 
   const { data: rp } = await supabase.from('role_permissions').select('permission_id').eq('role_id', id)
   return { ...data, role_permissions: rp ?? [] }
 }
 
-export async function deleteCustomRole(id: string, actor?: string): Promise<void> {
+export async function deleteCustomRole(id: string, actor: ActorContext): Promise<void> {
   const current = await loadRole(id)
+  if (isSystemRole(id, current.name) && !isAdminActor(actor)) {
+    throw new HttpError(403, 'Only an administrator can delete a system role')
+  }
   const supabase = getSupabase()
   const { count, error } = await supabase
     .from('users')
@@ -343,7 +403,7 @@ export async function deleteCustomRole(id: string, actor?: string): Promise<void
 
   const { error: delErr } = await supabase.from('roles').delete().eq('id', id)
   if (delErr) throwDb(delErr, 'Failed to delete role')
-  await audit('RoleDelete', 'Role', id, `Deleted role ${current.name}`, actor)
+  await audit('RoleDelete', 'Role', id, `Deleted role ${current.name}`, actor.email)
 }
 
 export async function loadAuthContext(authId: string, email?: string): Promise<AuthContext> {
@@ -358,7 +418,7 @@ export async function loadAuthContext(authId: string, email?: string): Promise<A
   const byAuth = await supabase.from('users').select('*').eq('auth_id', authId).maybeSingle()
   directory = (byAuth.data as DirectoryUser | null) ?? null
 
-  if (!directory && email) {
+  if (!directory && email && env.ALLOW_AUTH_AUTO_PROVISION) {
     const byEmail = await supabase.from('users').select('*').eq('email', email.toLowerCase()).maybeSingle()
     directory = (byEmail.data as DirectoryUser | null) ?? null
     if (directory && !directory.auth_id) {
@@ -388,7 +448,14 @@ export async function loadAuthContext(authId: string, email?: string): Promise<A
     role = roleRow?.name ?? 'viewer'
   }
 
-  if (!directory && (profile || email)) {
+  if (!directory && !profile) {
+    throw new HttpError(403, 'This account is not provisioned. Contact an administrator.')
+  }
+  if (!roleId) {
+    throw new HttpError(403, 'This account has no role assigned. Contact an administrator.')
+  }
+
+  if (!directory && env.ALLOW_AUTH_AUTO_PROVISION && (profile || email)) {
     const taken = new Set<string>()
     const { data: existing } = await supabase.from('users').select('username')
     for (const row of existing ?? []) taken.add(String(row.username))

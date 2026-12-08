@@ -1,9 +1,10 @@
 import { Router } from 'express'
-import multer from 'multer'
 import { authRequired, requirePermission, requireRole, isAdminRole } from '../middleware/auth.js'
+import { upload } from '../middleware/upload.js'
 import { parseFile } from '../services/parse.js'
 import {
   applyImportRows,
+  assertImportWritable,
   createBatch,
   decideBatch,
   detectConflicts,
@@ -12,11 +13,24 @@ import {
 } from '../services/importService.js'
 import { getSupabase } from '../config/supabase.js'
 import { audit } from '../services/auditService.js'
+import { hasMasterAccess } from '../services/masterAccess.js'
+import {
+  assertSafeImportRows,
+  createImportFileLink,
+  createImportFolder,
+  deleteImportFile,
+  deleteImportFolder,
+  listImportLibrary,
+  saveImportFile,
+} from '../services/importLibrary.js'
+import { sanitizeImportFileName, validateImportFile } from '../services/importValidation.js'
 import type { AuthedRequest, ImportConfirmBody, ImportType } from '../types/index.js'
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } })
-
 export const importRouter = Router()
+
+function actorKey(req: AuthedRequest): string {
+  return req.user?.id || req.user?.email || 'anon'
+}
 
 importRouter.post(
   '/parse',
@@ -30,6 +44,7 @@ importRouter.post(
         res.status(400).json({ error: 'No file uploaded' })
         return
       }
+      await validateImportFile({ buffer: req.file.buffer, originalname: req.file.originalname })
       const { rows } = await parseFile({
         buffer: req.file.buffer,
         originalname: req.file.originalname,
@@ -63,12 +78,12 @@ importRouter.post('/confirm', authRequired, requirePermission('import.data'), as
     const user = (req as AuthedRequest).user
     const body = req.body as ImportConfirmBody
     const type = body.type || 'invoices'
-    const rows = Array.isArray(body.rows) ? body.rows : []
-    if (rows.length === 0) {
-      res.status(400).json({ error: 'No rows to import' })
-      return
-    }
+    const rawRows: unknown = body.rows
+    assertSafeImportRows(rawRows)
+    const rows = rawRows
     const mode = body.mode === 'overwrite' ? 'overwrite' : 'append'
+    const safeFileName = body.fileName ? sanitizeImportFileName(body.fileName) : ''
+    await assertImportWritable(type, rows, actorKey(req as AuthedRequest), hasMasterAccess(req))
 
     const conflicts = await detectConflicts(type, rows)
     const isAdmin = isAdminRole(user.role)
@@ -103,7 +118,7 @@ importRouter.post('/confirm', authRequired, requirePermission('import.data'), as
         type,
         rows,
         conflicts,
-        body.fileName ?? '',
+        safeFileName,
         user.email ?? user.id,
         mode,
       )
@@ -131,6 +146,92 @@ importRouter.post('/confirm', authRequired, requirePermission('import.data'), as
   }
 })
 
+importRouter.get('/library', authRequired, requirePermission('import.data'), async (_req, res, next) => {
+  try {
+    res.json(await listImportLibrary())
+  } catch (err) {
+    next(err)
+  }
+})
+
+importRouter.post('/folders', authRequired, requirePermission('import.data'), async (req, res, next) => {
+  try {
+    const user = (req as AuthedRequest).user
+    const folder = await createImportFolder({
+      name: String(req.body?.name ?? ''),
+      parentId: req.body?.parentId ? String(req.body.parentId) : null,
+      userId: user.id,
+    })
+    await audit('import.folder_created', 'import_folder', folder.id, folder.path, user.email ?? user.id)
+    res.status(201).json({ folder })
+  } catch (err) {
+    next(err)
+  }
+})
+
+importRouter.delete('/folders/:id', authRequired, requirePermission('import.data'), async (req, res, next) => {
+  try {
+    const user = (req as AuthedRequest).user
+    await deleteImportFolder(String(req.params.id))
+    await audit('import.folder_deleted', 'import_folder', String(req.params.id), 'folder deleted', user.email ?? user.id)
+    res.json({ ok: true })
+  } catch (err) {
+    next(err)
+  }
+})
+
+importRouter.post(
+  '/files',
+  authRequired,
+  requirePermission('import.data'),
+  upload.single('file'),
+  async (req, res, next) => {
+    try {
+      const user = (req as AuthedRequest).user
+      if (!req.file) {
+        res.status(400).json({ error: 'No file uploaded' })
+        return
+      }
+      const saved = await saveImportFile({
+        buffer: req.file.buffer,
+        originalname: req.file.originalname,
+        folderId: req.body?.folderId ? String(req.body.folderId) : null,
+        importType: req.body?.type ? String(req.body.type) : 'other',
+        userId: user.id,
+      })
+      await audit(
+        'import.file_validated',
+        'import_file',
+        saved.file.id,
+        `${saved.file.name} · ${saved.validation.rowCount} rows · sha256 ${saved.validation.checksumSha256.slice(0, 12)}…`,
+        user.email ?? user.id,
+      )
+      res.status(201).json(saved)
+    } catch (err) {
+      next(err)
+    }
+  }
+)
+
+importRouter.get('/files/:id/link', authRequired, requirePermission('import.data'), async (req, res, next) => {
+  try {
+    res.json({ url: await createImportFileLink(String(req.params.id)) })
+  } catch (err) {
+    next(err)
+  }
+})
+
+importRouter.delete('/files/:id', authRequired, requirePermission('import.data'), async (req, res, next) => {
+  try {
+    const user = (req as AuthedRequest).user
+    await deleteImportFile(String(req.params.id))
+    await audit('import.file_deleted', 'import_file', String(req.params.id), 'validated file deleted', user.email ?? user.id)
+    res.json({ ok: true })
+  } catch (err) {
+    next(err)
+  }
+})
+
 importRouter.get('/batches', authRequired, requireRole('admin'), async (_req, res, next) => {
   try {
     const batches = await listBatches()
@@ -149,7 +250,14 @@ importRouter.post(
       const user = (req as AuthedRequest).user
       const decision = req.body?.decision === 'reject' ? 'rejected' : 'approved'
       const overwrite = req.body?.overwrite === true
-      const batch = await decideBatch(String(req.params.id), decision, user.email ?? user.id, overwrite)
+      const batch = await decideBatch(
+        String(req.params.id),
+        decision,
+        user.email ?? user.id,
+        overwrite,
+        hasMasterAccess(req),
+        actorKey(req as AuthedRequest),
+      )
       if (!batch) {
         res.status(404).json({ error: 'Batch not found' })
         return

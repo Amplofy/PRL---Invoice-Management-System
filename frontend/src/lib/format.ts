@@ -1,20 +1,35 @@
 import { dateToCalendarYmd, parseCalendarYmd } from './calendarDate'
 
+export const CURRENT_YEAR = new Date().getFullYear()
+
 const numberFmt = new Intl.NumberFormat('en-PK', {
   maximumFractionDigits: 0,
 })
+const decimalFmts = new Map<number, Intl.NumberFormat>()
 
-export function formatMoney(value: number | string | null | undefined, digits = 0): string {
+function moneyFormatter(digits: number): Intl.NumberFormat {
+  if (digits <= 0) return numberFmt
+  let fmt = decimalFmts.get(digits)
+  if (!fmt) {
+    fmt = new Intl.NumberFormat('en-PK', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    decimalFmts.set(digits, fmt)
+  }
+  return fmt
+}
+
+export function formatMoney(value: number | string | null | undefined, digits?: number): string {
   if (value === null || value === undefined || value === '') return '—'
   const num = typeof value === 'string' ? Number(value) : value
-  if (Number.isNaN(num)) return '—'
-  return `${numberFmt.format(Number(num.toFixed(digits)))}`
+  if (!Number.isFinite(num)) return '—'
+  // Default display keeps whole rupees clean but never drops paise.
+  const places = digits ?? (Math.abs(num - Math.round(num)) >= 0.005 ? 2 : 0)
+  return moneyFormatter(places).format(Number(num.toFixed(places)))
 }
 
 export function formatCompactMoney(value: number | string | null | undefined): string {
   if (value === null || value === undefined || value === '') return '—'
   const num = typeof value === 'string' ? Number(value) : value
-  if (Number.isNaN(num)) return '—'
+  if (!Number.isFinite(num)) return '—'
   const abs = Math.abs(num)
   const sign = num < 0 ? '-' : ''
   if (abs >= 1_000_000) {
@@ -32,7 +47,7 @@ const percentFmt = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 1 })
 export function formatPercent(value: number | string | null | undefined): string {
   if (value === null || value === undefined || value === '') return '—'
   const num = typeof value === 'string' ? Number(value) : value
-  if (Number.isNaN(num)) return '—'
+  if (!Number.isFinite(num)) return '—'
   return `${percentFmt.format(num)}%`
 }
 
@@ -162,9 +177,14 @@ export function numberToWords(value: number): string {
 export function formatAmountWords(value: number | string | null | undefined): string {
   if (value === null || value === undefined || value === '') return ''
   const num = typeof value === 'string' ? Number(value) : value
-  if (Number.isNaN(num)) return ''
-  const whole = Math.floor(Math.abs(num))
-  const paise = Math.round((Math.abs(num) - whole) * 100)
+  if (!Number.isFinite(num)) return ''
+  const abs = Math.abs(num)
+  let whole = Math.floor(abs)
+  let paise = Math.round((abs - whole) * 100)
+  if (paise === 100) {
+    whole += 1
+    paise = 0
+  }
   const sign = num < 0 ? 'Minus ' : ''
   let text = `Rupees ${sign}${numberToWords(whole)}`
   if (paise > 0) text += ` and ${below100(paise)} Paise`

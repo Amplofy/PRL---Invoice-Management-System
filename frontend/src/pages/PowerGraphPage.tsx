@@ -34,6 +34,7 @@ import ActionMenu from '../components/ui/ActionMenu'
 import AdvancedFilter from '../components/ui/AdvancedFilter'
 import { Field, Select } from '../components/ui/Field'
 import { useToast } from '../components/ui/Toast'
+import { printWhenReady } from '../lib/printWindow'
 import { apiGet } from '../lib/api'
 import { isDemoMode } from '../lib/supabase'
 import { invoiceListPath } from '../lib/invoiceWindow'
@@ -266,11 +267,12 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
       toast.warning('Nothing to export', 'Load a file first.')
       return
     }
-    const w = window.open('', '_blank', 'noopener,noreferrer')
+    const w = window.open('', '_blank', 'width=1100,height=800')
     if (!w) {
       toast.error('Pop-up blocked', 'Allow pop-ups to export PDF.')
       return
     }
+    w.opener = null
     const heads = shown.map((c) => `<th>${escapeHtml(c)}</th>`).join('')
     const body = tableRows
       .map((row) => `<tr>${shown.map((c) => `<td>${escapeHtml(displayCell(row[c], kindOf(profile, c), c))}</td>`).join('')}</tr>`)
@@ -286,8 +288,9 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
       <style>body{font:13px/1.4 system-ui,sans-serif;padding:24px;color:#122} table{border-collapse:collapse;width:100%} th,td{border:1px solid #ccd;padding:6px 8px;text-align:left} th{background:#eef3f8}</style>
       </head><body><h1>Power Graph</h1><p>${exportRows.length} rows · official + session overlay · ${new Date().toISOString().slice(0, 10)}</p>
       ${charts}<h2>Data</h2><table><thead><tr>${heads}</tr></thead><tbody>${body}</tbody></table>
-      <script>window.onload=()=>window.print()</script></body></html>`)
+      </body></html>`)
     w.document.close()
+    printWhenReady(w)
   }
 
   const addChart = () => {

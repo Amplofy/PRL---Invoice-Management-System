@@ -1,4 +1,7 @@
+import { useEffect, useState } from 'react'
 import { useTheme } from '../theme'
+import { assetUrl } from '../lib/assets'
+import PRLFlame from './ui/PRLFlame'
 
 interface BrandLogoProps {
   size?: number
@@ -9,6 +12,10 @@ interface BrandLogoProps {
 
 export default function BrandLogo({ size = 40, className = '', variant = 'auto' }: BrandLogoProps) {
   const { mode } = useTheme()
+  const [failed, setFailed] = useState(false)
+  const src = assetUrl('/brand/prl-logo.png')
+
+  useEffect(() => setFailed(false), [src])
 
   const filter =
     variant === 'mono'
@@ -17,9 +24,22 @@ export default function BrandLogo({ size = 40, className = '', variant = 'auto' 
         ? 'brightness(1.75) saturate(1.15) drop-shadow(0 1px 2px rgba(0,0,0,0.55))'
         : undefined
 
+  if (failed) {
+    return (
+      <span
+        className={`flex shrink-0 items-center justify-center rounded-xl bg-[var(--brand-navy,#203070)] text-white ${className}`}
+        style={{ width: size, height: size }}
+        aria-label="PRL"
+        role="img"
+      >
+        <PRLFlame size={Math.round(size * 0.42)} />
+      </span>
+    )
+  }
+
   return (
     <img
-      src="/brand/prl-logo.png"
+      src={src}
       alt="PRL"
       width={size}
       height={Math.round((size * 184) / 333)}
@@ -31,6 +51,7 @@ export default function BrandLogo({ size = 40, className = '', variant = 'auto' 
       }}
       className={`shrink-0 ${className}`}
       draggable={false}
+      onError={() => setFailed(true)}
     />
   )
 }

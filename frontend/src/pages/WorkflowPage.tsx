@@ -11,7 +11,7 @@ import GlassCard from '../components/ui/GlassCard'
 import StatusBadge from '../components/ui/StatusBadge'
 import EmptyState from '../components/ui/EmptyState'
 import { useLiveDomain } from '../lib/store'
-import type { BadgeTone } from '../components/ui/StatusBadge'
+import type { BadgeTone } from '../lib/statusTone'
 import { contractNoOf, vendorNameOf } from '../lib/relations'
 import { Select } from '../components/ui/Field'
 
@@ -20,6 +20,7 @@ interface ServiceMatrixRow {
   t1: string
   t2: string | null
   t3: string | null
+  product_name?: string | null
   cost_element: string | null
   tanker_required: boolean
   trips: boolean
@@ -35,6 +36,7 @@ interface InvoiceLite {
   t1: string | null
   t2: string | null
   t3: string | null
+  product?: string | null
   tanker_name: string | null
   contracts: { contract_no: string | null; vendors: Array<{ name: string | null }> | null } | null
 }
@@ -59,6 +61,7 @@ export default function WorkflowPage() {
   const [t1, setT1] = useState('')
   const [t2, setT2] = useState('')
   const [t3, setT3] = useState('')
+  const [product, setProduct] = useState('')
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const toast = useToast()
@@ -97,6 +100,13 @@ export default function WorkflowPage() {
     const rows = t1 && t2 ? matrix.filter((m) => m.t1 === t1 && (m.t2 ?? '') === t2) : t1 ? matrix.filter((m) => m.t1 === t1) : matrix
     return Array.from(new Set(rows.map((m) => m.t3 ?? '').filter(Boolean))).sort()
   }, [matrix, t1, t2])
+  const productOptions = useMemo(() => {
+    const rows =
+      t1 && t2 && t3
+        ? matrix.filter((m) => m.t1 === t1 && (m.t2 ?? '') === t2 && (m.t3 ?? '') === t3)
+        : matrix
+    return Array.from(new Set(rows.map((m) => m.product_name ?? '').filter(Boolean))).sort()
+  }, [matrix, t1, t2, t3])
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase()
@@ -104,13 +114,14 @@ export default function WorkflowPage() {
       if (t1 && i.t1 !== t1) return false
       if (t2 && i.t2 !== t2) return false
       if (t3 && i.t3 !== t3) return false
+      if (product && i.product !== product) return false
       if (q) {
-        const hay = `${i.invoice_no ?? ''} ${i.serial_no ?? ''} ${contractNoOf(i)} ${vendorNameOf(i)} ${i.t1 ?? ''} ${i.t2 ?? ''} ${i.t3 ?? ''}`.toLowerCase()
+        const hay = `${i.invoice_no ?? ''} ${i.serial_no ?? ''} ${contractNoOf(i)} ${vendorNameOf(i)} ${i.t1 ?? ''} ${i.t2 ?? ''} ${i.t3 ?? ''} ${i.product ?? ''}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
     })
-  }, [invoices, t1, t2, t3, search])
+  }, [invoices, t1, t2, t3, product, search])
 
   const total = useMemo(() => filtered.reduce((s, i) => s + Number(i.amount ?? 0), 0), [filtered])
 
@@ -128,10 +139,10 @@ export default function WorkflowPage() {
       />
 
       <GlassCard className="p-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label>
             <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">Type</span>
-            <Select className="input" value={t1} onChange={(e) => { setT1(e.target.value); setT2(''); setT3('') }}>
+            <Select className="input" value={t1} onChange={(e) => { setT1(e.target.value); setT2(''); setT3(''); setProduct('') }}>
               <option value="">All types</option>
               {t1Options.map((o) => (
                 <option key={o} value={o}>{o}</option>
@@ -143,7 +154,7 @@ export default function WorkflowPage() {
             <Select
               className="input"
               value={t2}
-              onChange={(e) => { setT2(e.target.value); setT3('') }}
+              onChange={(e) => { setT2(e.target.value); setT3(''); setProduct('') }}
               disabled={!t1}
             >
               <option value="">All services</option>
@@ -154,9 +165,18 @@ export default function WorkflowPage() {
           </label>
           <label>
             <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">Detail</span>
-            <Select className="input" value={t3} onChange={(e) => setT3(e.target.value)} disabled={!t1}>
+            <Select className="input" value={t3} onChange={(e) => { setT3(e.target.value); setProduct('') }} disabled={!t1}>
               <option value="">All details</option>
               {t3Options.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </Select>
+          </label>
+          <label>
+            <span className="mb-1.5 block text-xs font-semibold text-[var(--text-dim)]">Product</span>
+            <Select className="input" value={product} onChange={(e) => setProduct(e.target.value)} disabled={!t3}>
+              <option value="">All products</option>
+              {productOptions.map((o) => (
                 <option key={o} value={o}>{o}</option>
               ))}
             </Select>
@@ -216,6 +236,7 @@ export default function WorkflowPage() {
                         <div>Type: {i.t1 || '—'}</div>
                         <div>Service: {i.t2 || '—'}</div>
                         {i.t3 ? <div>Detail: {i.t3}</div> : null}
+                        {i.product ? <div>Product: {i.product}</div> : null}
                       </div>
                       <ArrowRight size={11} className="shrink-0" />
                     </div>

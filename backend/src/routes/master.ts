@@ -1,9 +1,12 @@
 import { Router } from 'express'
 import { getSupabase } from '../config/supabase.js'
 import { authRequired, requirePermission, requireRole } from '../middleware/auth.js'
+import { HttpError } from '../middleware/error.js'
 import { invoiceBudgetFy, LOCKED_FY_MESSAGE, writeBlocked, writeBlockedFy } from '../services/fyLock.js'
-import { accrualForFy, invoiceAccrualAmount, isBudgetIncrease } from '../services/accrual.js'
+import { accrualForFy, invoiceAccrualAmount, isAccrualOpenStatus, isBudgetIncrease } from '../services/accrual.js'
+import { hasMasterAccess } from '../services/masterAccess.js'
 import { vendorsAsList } from '../services/embed.js'
+import { publicDbError } from '../services/dbErrors.js'
 import {
   createCustomRole,
   createDirectoryUser,
@@ -22,7 +25,46 @@ function actorKey(req: { user?: AuthUser }): string {
 }
 
 type EmailInput = string | { email?: unknown; label?: unknown; is_primary?: unknown }
-type ServiceInput = { t1?: unknown; t2?: unknown; t3?: unknown; service_matrix_id?: unknown }
+type ServiceInput = { t1?: unknown; t2?: unknown; t3?: unknown; service_matrix_id?: unknown; product_id?: unknown }
+
+type ProductInput = {
+  code?: unknown
+  name?: unknown
+  category?: unknown
+  unit?: unknown
+  description?: unknown
+  status?: unknown
+}
+
+function normalizeProduct(body: ProductInput) {
+  const code = String(body.code ?? '').trim().toUpperCase()
+  const name = String(body.name ?? '').trim()
+  const status = String(body.status ?? 'Active').trim()
+  if (!code) throw new HttpError(400, 'Product code is required')
+  if (!name) throw new HttpError(400, 'Product name is required')
+  if (status !== 'Active' && status !== 'Inactive') throw new HttpError(400, 'Product status must be Active or Inactive')
+  return {
+    code,
+    name,
+    category: String(body.category ?? 'General').trim() || 'General',
+    unit: String(body.unit ?? '').trim(),
+    description: String(body.description ?? '').trim(),
+    status,
+    updated_at: new Date().toISOString(),
+  }
+}
+
+function productEmbed(row: Record<string, unknown>): Record<string, unknown> {
+  const raw = row.products
+  const product = Array.isArray(raw) ? raw[0] : raw
+  const p = product && typeof product === 'object' ? (product as Record<string, unknown>) : null
+  return {
+    ...row,
+    product_name: p?.name ?? null,
+    product_code: p?.code ?? null,
+    product_status: p?.status ?? null,
+  }
+}
 
 function normalizeLocations(raw: unknown): string[] {
   const list = Array.isArray(raw)
@@ -95,54 +137,126 @@ async function attachVendorEmails<T extends { id: string }>(vendors: T[]) {
   return vendors.map((v) => ({ ...v, emails: byVendor.get(v.id) ?? [] }))
 }
 
-async function replaceContractServices(contractId: string, services: ServiceInput[]) {
+type ContractServiceRow = {
+  service_matrix_id: string
+  product_id: string | null
+  t1: string
+  t2: string | null
+  t3: string | null
+}
+
+async function resolveContractServiceRows(services: ServiceInput[]): Promise<ContractServiceRow[]> {
   const supabase = getSupabase()
-  const { data: matrix, error: matrixError } = await supabase.from('service_matrix').select('id, t1, t2, t3')
+  const { data: matrix, error: matrixError } = await supabase.from('service_matrix').select('id, t1, t2, t3, product_id')
   if (matrixError) throw matrixError
-  const rows: Array<{ contract_id: string; service_matrix_id: string; t1: string; t2: string | null; t3: string | null }> = []
-  for (const s of services) {
-    const list = matrix ?? []
-    const match = s.service_matrix_id
-      ? list.find((m) => m.id === s.service_matrix_id)
-      : list.find((m) => m.t1 === s.t1 && (m.t2 ?? '') === (s.t2 ?? '') && (m.t3 ?? '') === (s.t3 ?? ''))
-    if (!match) continue
+  const list = matrix ?? []
+  const rows: ContractServiceRow[] = []
+  for (const [index, s] of services.entries()) {
+    const t1 = String(s.t1 ?? '').trim()
+    const t2 = String(s.t2 ?? '').trim()
+    const t3 = String(s.t3 ?? '').trim()
+    const productId = String(s.product_id ?? '').trim()
+    let match: (typeof list)[number] | undefined
+    if (s.service_matrix_id) {
+      match = list.find((m) => m.id === s.service_matrix_id)
+      if (!match) {
+        throw new HttpError(400, `Service row ${index + 1} does not match the service catalog`)
+      }
+    } else {
+      const candidates = list.filter(
+        (m) => m.t1 === t1 && (m.t2 ?? '') === t2 && (m.t3 ?? '') === t3,
+      )
+      if (productId) {
+        match = candidates.find((m) => m.product_id === productId)
+      } else if (candidates.length === 1) {
+        match = candidates[0]
+      } else if (candidates.some((m) => m.product_id)) {
+        throw new HttpError(400, `Service row ${index + 1} product is required`)
+      } else {
+        match = candidates[0]
+      }
+    }
+    if (!match) {
+      throw new HttpError(400, `Service row ${index + 1} does not match the service catalog`)
+    }
     if (rows.some((r) => r.service_matrix_id === match.id)) continue
     rows.push({
-      contract_id: contractId,
       service_matrix_id: match.id as string,
+      product_id: (match.product_id as string | null) ?? null,
       t1: String(match.t1),
       t2: (match.t2 as string | null) ?? null,
       t3: (match.t3 as string | null) ?? null,
     })
   }
-  await supabase.from('contract_services').delete().eq('contract_id', contractId)
+  return rows
+}
+
+async function replaceContractServices(
+  contractId: string,
+  services: ServiceInput[],
+  resolved?: ContractServiceRow[],
+) {
+  const supabase = getSupabase()
+  const rows = (resolved ?? await resolveContractServiceRows(services)).map((row) => ({ ...row, contract_id: contractId }))
   if (rows.length) {
-    const { error } = await supabase.from('contract_services').insert(rows)
+    const { error } = await supabase
+      .from('contract_services')
+      .upsert(rows, { onConflict: 'contract_id,service_matrix_id' })
     if (error) throw error
   }
+  const keep = rows.map((r) => r.service_matrix_id)
+  let prune = supabase.from('contract_services').delete().eq('contract_id', contractId)
+  if (keep.length) prune = prune.not('service_matrix_id', 'in', `(${keep.join(',')})`)
+  const { error: pruneError } = await prune
+  if (pruneError) throw pruneError
   const summary = Array.from(new Set(rows.map((r) => r.t2 || r.t1).filter(Boolean))).join(', ')
-  if (summary) {
-    await supabase.from('contracts').update({ service: summary, updated_at: new Date().toISOString() }).eq('id', contractId)
-  }
+  await supabase
+    .from('contracts')
+    .update({ service: summary, updated_at: new Date().toISOString() })
+    .eq('id', contractId)
 }
 
 async function attachContractServices<T extends { id: string }>(contracts: T[]) {
   if (!contracts.length) {
-    return contracts.map((c) => ({ ...c, services: [] as Array<{ id: string; t1: string; t2: string | null; t3: string | null }> }))
+    return contracts.map((c) => ({
+      ...c,
+      services: [] as Array<{
+        id: string
+        t1: string
+        t2: string | null
+        t3: string | null
+        product_id: string | null
+        product_name: string | null
+        product_code: string | null
+      }>,
+    }))
   }
   const supabase = getSupabase()
   const { data } = await supabase
     .from('contract_services')
-    .select('id, contract_id, t1, t2, t3')
+    .select('id, contract_id, t1, t2, t3, product_id, products(name, code)')
     .in('contract_id', contracts.map((c) => c.id))
-  const byContract = new Map<string, Array<{ id: string; t1: string; t2: string | null; t3: string | null }>>()
+  const byContract = new Map<string, Array<{
+    id: string
+    t1: string
+    t2: string | null
+    t3: string | null
+    product_id: string | null
+    product_name: string | null
+    product_code: string | null
+  }>>()
   for (const row of data ?? []) {
     const list = byContract.get(row.contract_id as string) ?? []
+    const product = Array.isArray(row.products) ? row.products[0] : row.products
+    const p = product && typeof product === 'object' ? (product as Record<string, unknown>) : null
     list.push({
       id: row.id as string,
       t1: String(row.t1),
       t2: (row.t2 as string | null) ?? null,
       t3: (row.t3 as string | null) ?? null,
+      product_id: (row.product_id as string | null) ?? null,
+      product_name: (p?.name as string | null) ?? null,
+      product_code: (p?.code as string | null) ?? null,
     })
     byContract.set(row.contract_id as string, list)
   }
@@ -152,13 +266,12 @@ async function attachContractServices<T extends { id: string }>(contracts: T[]) 
 // -------------------------------------------------------------
 // Vendors
 // -------------------------------------------------------------
-masterRouter.get('/vendors', authRequired, async (_req, res, next) => {
+masterRouter.get('/vendors', authRequired, requirePermission('contract.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('vendors').select('*').order('name')
     if (error) {
-      res.status(500).json({ error: `Failed to load vendors: ${error?.message}` })
-      return
+      throw new Error(`Failed to load vendors: ${error?.message}`)
     }
     res.json({ vendors: await attachVendorEmails((data ?? []) as Array<{ id: string }>) })
   } catch (err) {
@@ -175,7 +288,7 @@ masterRouter.post('/vendors', authRequired, requireRole('admin'), async (req, re
       .select()
       .single()
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
     const emails = normalizeVendorEmails(req.body ?? {})
@@ -197,7 +310,7 @@ masterRouter.put('/vendors/:id', authRequired, requireRole('admin'), async (req,
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Vendor not found' })
+      res.status(400).json({ error: publicDbError(error, 'Vendor not found') })
       return
     }
     if (Array.isArray(req.body?.emails) || req.body?.email !== undefined) {
@@ -220,7 +333,7 @@ masterRouter.put('/vendors/:id/email', authRequired, requireRole('admin'), async
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Vendor not found' })
+      res.status(400).json({ error: publicDbError(error, 'Vendor not found') })
       return
     }
     await replaceVendorEmails(data.id, normalizeVendorEmails(req.body ?? {}))
@@ -244,7 +357,7 @@ masterRouter.delete('/vendors/:id', authRequired, requireRole('admin'), async (r
     }
     const { error } = await supabase.from('vendors').delete().eq('id', req.params.id)
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
     res.json({ ok: true })
@@ -256,7 +369,7 @@ masterRouter.delete('/vendors/:id', authRequired, requireRole('admin'), async (r
 // -------------------------------------------------------------
 // Contracts
 // -------------------------------------------------------------
-masterRouter.get('/contracts', authRequired, async (_req, res, next) => {
+masterRouter.get('/contracts', authRequired, requirePermission('contract.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -264,8 +377,7 @@ masterRouter.get('/contracts', authRequired, async (_req, res, next) => {
       .select('*, vendors(name, email)')
       .order('contract_no')
     if (error) {
-      res.status(500).json({ error: `Failed to load contracts: ${error?.message}` })
-      return
+      throw new Error(`Failed to load contracts: ${error?.message}`)
     }
     const rows = (data ?? []).map((c) => ({ ...c, vendors: vendorsAsList((c as { vendors?: unknown }).vendors) }))
     res.json({ contracts: await attachContractServices(rows as Array<{ id: string }>) })
@@ -278,30 +390,54 @@ masterRouter.post('/contracts', authRequired, requireRole('admin'), async (req, 
   try {
     const supabase = getSupabase()
     const body = req.body ?? {}
+    const contractNo = String(body.contract_no ?? '').trim()
+    const vendorId = String(body.vendor_id ?? '').trim()
+    const service = String(body.service ?? '').trim()
+    const startDate = String(body.start_date ?? '').trim()
+    const endDate = String(body.end_date ?? '').trim()
+    const rawValue = body.value
+    const value = rawValue === null || rawValue === undefined || rawValue === '' ? 0 : Number(rawValue)
+    if (!contractNo) throw new HttpError(400, 'Contract number is required')
+    if (!vendorId) throw new HttpError(400, 'Vendor is required')
+    if (!service) throw new HttpError(400, 'Contract service is required')
+    if (!startDate || !endDate) throw new HttpError(400, 'Contract start and end dates are required')
+    if (endDate < startDate) throw new HttpError(400, 'Contract end date cannot be before its start date')
+    if (!Number.isFinite(value) || value < 0) throw new HttpError(400, 'Contract value must be a non-negative number')
+    const roundedValue = Math.round(value * 100) / 100
+    const status = String(body.status ?? 'Open')
+    if (!['Open', 'Closed', 'Expiring', 'Expired'].includes(status)) throw new HttpError(400, 'Invalid contract status')
     const locked = writeBlocked(actorKey(req as { user?: AuthUser }), body.start_date)
     if (locked) {
       res.status(403).json({ error: LOCKED_FY_MESSAGE, fy: locked, code: 'FY_LOCKED' })
       return
     }
+    const serviceRows = Array.isArray(body.services)
+      ? await resolveContractServiceRows(body.services as ServiceInput[])
+      : null
     const { data, error } = await supabase
       .from('contracts')
       .insert({
-        contract_no: body.contract_no,
-        vendor_id: body.vendor_id,
-        service: body.service,
-        start_date: body.start_date,
-        end_date: body.end_date,
-        value: body.value,
-        status: body.status ?? 'Open',
+        contract_no: contractNo,
+        vendor_id: vendorId,
+        service,
+        start_date: startDate,
+        end_date: endDate,
+        value: roundedValue,
+        status,
       })
       .select()
       .single()
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
-    if (Array.isArray(body.services)) {
-      await replaceContractServices(data.id, body.services as ServiceInput[])
+    if (serviceRows) {
+      try {
+        await replaceContractServices(data.id, body.services as ServiceInput[], serviceRows)
+      } catch (err) {
+        await supabase.from('contracts').delete().eq('id', data.id)
+        throw err
+      }
     }
     const [contract] = await attachContractServices([data as { id: string }])
     res.status(201).json({ contract })
@@ -316,7 +452,7 @@ masterRouter.put('/contracts/:id', authRequired, requireRole('admin'), async (re
     const body = req.body ?? {}
     const { data: existing } = await supabase
       .from('contracts')
-      .select('start_date')
+      .select('start_date, end_date, value')
       .eq('id', req.params.id)
       .maybeSingle()
     const key = actorKey(req as { user?: AuthUser })
@@ -326,18 +462,52 @@ masterRouter.put('/contracts/:id', authRequired, requireRole('admin'), async (re
       return
     }
     const { services, ...fields } = body as { services?: ServiceInput[] } & Record<string, unknown>
+    const serviceRows = Array.isArray(services) ? await resolveContractServiceRows(services) : null
+    const patch: Record<string, unknown> = {}
+    for (const field of ['contract_no', 'vendor_id', 'service', 'start_date', 'end_date', 'value', 'status']) {
+      if (fields[field] !== undefined) patch[field] = fields[field]
+    }
+    if (patch.value !== undefined) {
+      if (patch.value === null) throw new HttpError(400, 'Contract value is required')
+      const value = Number(patch.value)
+      if (!Number.isFinite(value) || value < 0) throw new HttpError(400, 'Contract value must be a non-negative number')
+      patch.value = Math.round(value * 100) / 100
+    }
+    if (patch.service !== undefined) {
+      const service = String(patch.service ?? '').trim()
+      if (!service) throw new HttpError(400, 'Contract service is required')
+      patch.service = service
+    }
+    if (patch.contract_no !== undefined) {
+      const contractNo = String(patch.contract_no ?? '').trim()
+      if (!contractNo) throw new HttpError(400, 'Contract number is required')
+      patch.contract_no = contractNo
+    }
+    if (patch.vendor_id !== undefined) {
+      const vendorId = String(patch.vendor_id ?? '').trim()
+      if (!vendorId) throw new HttpError(400, 'Vendor is required')
+      patch.vendor_id = vendorId
+    }
+    if (patch.status !== undefined && !['Open', 'Closed', 'Expiring', 'Expired'].includes(String(patch.status))) {
+      throw new HttpError(400, 'Invalid contract status')
+    }
+    const nextStart = String(patch.start_date ?? existing?.start_date ?? '')
+    const nextEnd = String(patch.end_date ?? existing?.end_date ?? '')
+    if (nextStart && nextEnd && nextEnd < nextStart) {
+      throw new HttpError(400, 'Contract end date cannot be before its start date')
+    }
     const { data, error } = await supabase
       .from('contracts')
-      .update({ ...fields, updated_at: new Date().toISOString() })
+      .update({ ...patch, updated_at: new Date().toISOString() })
       .eq('id', req.params.id)
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Contract not found' })
+      res.status(400).json({ error: publicDbError(error, 'Contract not found') })
       return
     }
-    if (Array.isArray(services)) {
-      await replaceContractServices(data.id, services)
+    if (serviceRows) {
+      await replaceContractServices(data.id, services as ServiceInput[], serviceRows)
     }
     const [contract] = await attachContractServices([data as { id: string }])
     res.json({ contract })
@@ -366,7 +536,7 @@ masterRouter.delete('/contracts/:id', authRequired, requireRole('admin'), async 
     }
     const { error } = await supabase.from('contracts').delete().eq('id', req.params.id)
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
     res.json({ ok: true })
@@ -378,15 +548,17 @@ masterRouter.delete('/contracts/:id', authRequired, requireRole('admin'), async 
 // -------------------------------------------------------------
 // Service matrix
 // -------------------------------------------------------------
-masterRouter.get('/service-matrix', authRequired, async (_req, res, next) => {
+masterRouter.get('/service-matrix', authRequired, requirePermission('contract.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
-    const { data, error } = await supabase.from('service_matrix').select('*').order('t1')
+    const { data, error } = await supabase
+      .from('service_matrix')
+      .select('*, products(id, code, name, status)')
+      .order('t1')
     if (error) {
-      res.status(500).json({ error: `Failed to load service matrix: ${error?.message}` })
-      return
+      throw new Error(`Failed to load service matrix: ${error?.message}`)
     }
-    res.json({ serviceMatrix: data ?? [] })
+    res.json({ serviceMatrix: (data ?? []).map((row) => productEmbed(row as Record<string, unknown>)) })
   } catch (err) {
     next(err)
   }
@@ -402,6 +574,7 @@ masterRouter.post('/service-matrix', authRequired, requireRole('admin'), async (
         t1: body.t1,
         t2: body.t2,
         t3: body.t3,
+        product_id: body.product_id || null,
         cost_element: body.cost_element,
         tanker_required: body.tanker_required ?? false,
         trips: body.trips ?? false,
@@ -410,10 +583,10 @@ masterRouter.post('/service-matrix', authRequired, requireRole('admin'), async (
       .select()
       .single()
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
-    res.status(201).json({ service: data })
+    res.status(201).json({ service: productEmbed(data as Record<string, unknown>) })
   } catch (err) {
     next(err)
   }
@@ -429,6 +602,7 @@ masterRouter.put('/service-matrix/:id', authRequired, requireRole('admin'), asyn
         t1: body.t1,
         t2: body.t2,
         t3: body.t3,
+        product_id: body.product_id || null,
         cost_element: body.cost_element,
         tanker_required: body.tanker_required ?? false,
         trips: body.trips ?? false,
@@ -438,10 +612,20 @@ masterRouter.put('/service-matrix/:id', authRequired, requireRole('admin'), asyn
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Service row not found' })
+      res.status(400).json({ error: publicDbError(error, 'Service row not found') })
       return
     }
-    res.json({ service: data })
+    const { error: syncError } = await supabase
+      .from('contract_services')
+      .update({
+        t1: data.t1,
+        t2: data.t2,
+        t3: data.t3,
+        product_id: data.product_id ?? null,
+      })
+      .eq('service_matrix_id', req.params.id)
+    if (syncError) throw new Error(`Failed to sync contract services: ${syncError.message}`)
+    res.json({ service: productEmbed(data as Record<string, unknown>) })
   } catch (err) {
     next(err)
   }
@@ -452,7 +636,80 @@ masterRouter.delete('/service-matrix/:id', authRequired, requireRole('admin'), a
     const supabase = getSupabase()
     const { error } = await supabase.from('service_matrix').delete().eq('id', req.params.id)
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
+      return
+    }
+    res.json({ ok: true })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// -------------------------------------------------------------
+// Products
+// -------------------------------------------------------------
+masterRouter.get('/products', authRequired, requirePermission('invoice.view', 'contract.view'), async (_req, res, next) => {
+  try {
+    const supabase = getSupabase()
+    const { data, error } = await supabase.from('products').select('*').order('name')
+    if (error) {
+      throw new Error(`Failed to load products: ${error?.message}`)
+    }
+    res.json({ products: data ?? [] })
+  } catch (err) {
+    next(err)
+  }
+})
+
+masterRouter.post('/products', authRequired, requireRole('admin'), async (req, res, next) => {
+  try {
+    const supabase = getSupabase()
+    const payload = normalizeProduct(req.body ?? {})
+    const { data, error } = await supabase.from('products').insert(payload).select().single()
+    if (error) {
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
+      return
+    }
+    res.status(201).json({ product: data })
+  } catch (err) {
+    next(err)
+  }
+})
+
+masterRouter.put('/products/:id', authRequired, requireRole('admin'), async (req, res, next) => {
+  try {
+    const supabase = getSupabase()
+    const payload = normalizeProduct(req.body ?? {})
+    const { data, error } = await supabase
+      .from('products')
+      .update(payload)
+      .eq('id', req.params.id)
+      .select()
+      .single()
+    if (error || !data) {
+      res.status(400).json({ error: publicDbError(error, 'Product not found') })
+      return
+    }
+    res.json({ product: data })
+  } catch (err) {
+    next(err)
+  }
+})
+
+masterRouter.delete('/products/:id', authRequired, requireRole('admin'), async (req, res, next) => {
+  try {
+    const supabase = getSupabase()
+    const [matrix, invoices] = await Promise.all([
+      supabase.from('service_matrix').select('id').eq('product_id', req.params.id).limit(1),
+      supabase.from('invoices').select('id').eq('product_id', req.params.id).limit(1),
+    ])
+    if ((matrix.data ?? []).length || (invoices.data ?? []).length) {
+      res.status(400).json({ error: 'Cannot delete product linked to service catalog rows or invoices' })
+      return
+    }
+    const { error } = await supabase.from('products').delete().eq('id', req.params.id)
+    if (error) {
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
     res.json({ ok: true })
@@ -464,13 +721,12 @@ masterRouter.delete('/service-matrix/:id', authRequired, requireRole('admin'), a
 // -------------------------------------------------------------
 // Cost elements
 // -------------------------------------------------------------
-masterRouter.get('/cost-elements', authRequired, async (_req, res, next) => {
+masterRouter.get('/cost-elements', authRequired, requirePermission('invoice.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('cost_elements').select('*').order('code')
     if (error) {
-      res.status(500).json({ error: `Failed to load cost elements: ${error?.message}` })
-      return
+      throw new Error(`Failed to load cost elements: ${error?.message}`)
     }
     res.json({ costElements: data ?? [] })
   } catch (err) {
@@ -488,7 +744,7 @@ masterRouter.post('/cost-elements', authRequired, requireRole('admin'), async (r
       .select()
       .single()
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
     res.status(201).json({ costElement: data })
@@ -512,7 +768,7 @@ masterRouter.put('/cost-elements/:code', authRequired, requireRole('admin'), asy
       .select()
       .single()
     if (error || !data) {
-      res.status(400).json({ error: error?.message || 'Cost element not found' })
+      res.status(400).json({ error: publicDbError(error, 'Cost element not found') })
       return
     }
     res.json({ costElement: data })
@@ -526,7 +782,7 @@ masterRouter.delete('/cost-elements/:code', authRequired, requireRole('admin'), 
     const supabase = getSupabase()
     const { error } = await supabase.from('cost_elements').delete().eq('code', req.params.code)
     if (error) {
-      res.status(400).json({ error: error.message })
+      res.status(400).json({ error: publicDbError(error, 'Could not save the change.') })
       return
     }
     res.json({ ok: true })
@@ -567,7 +823,12 @@ masterRouter.get('/users', authRequired, requirePermission('users.manage', 'role
 masterRouter.post('/users', authRequired, requirePermission('users.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const user = await createDirectoryUser(req.body ?? {}, actor.email)
+    const user = await createDirectoryUser(req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.status(201).json({ user })
   } catch (err) {
     next(err)
@@ -577,12 +838,12 @@ masterRouter.post('/users', authRequired, requirePermission('users.manage'), asy
 masterRouter.put('/users/:id', authRequired, requirePermission('users.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const user = await updateDirectoryUser(
-      String(req.params.id),
-      req.body ?? {},
-      { id: actor.id, email: actor.email },
-      actor.email,
-    )
+    const user = await updateDirectoryUser(String(req.params.id), req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ user })
   } catch (err) {
     next(err)
@@ -592,14 +853,19 @@ masterRouter.put('/users/:id', authRequired, requirePermission('users.manage'), 
 masterRouter.delete('/users/:id', authRequired, requirePermission('users.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    await deleteDirectoryUser(String(req.params.id), { id: actor.id, email: actor.email }, actor.email)
+    await deleteDirectoryUser(String(req.params.id), {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ ok: true })
   } catch (err) {
     next(err)
   }
 })
 
-masterRouter.get('/roles', authRequired, async (_req, res, next) => {
+masterRouter.get('/roles', authRequired, requirePermission('users.manage', 'roles.manage'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -607,8 +873,7 @@ masterRouter.get('/roles', authRequired, async (_req, res, next) => {
       .select('*, role_permissions(permission_id)')
       .order('name')
     if (error) {
-      res.status(500).json({ error: `Failed to load roles: ${error?.message}` })
-      return
+      throw new Error(`Failed to load roles: ${error?.message}`)
     }
     res.json({ roles: data ?? [] })
   } catch (err) {
@@ -616,13 +881,12 @@ masterRouter.get('/roles', authRequired, async (_req, res, next) => {
   }
 })
 
-masterRouter.get('/permissions', authRequired, async (_req, res, next) => {
+masterRouter.get('/permissions', authRequired, requirePermission('users.manage', 'roles.manage'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase.from('permissions').select('*').order('category')
     if (error) {
-      res.status(500).json({ error: `Failed to load permissions: ${error?.message}` })
-      return
+      throw new Error(`Failed to load permissions: ${error?.message}`)
     }
     res.json({ permissions: data ?? [] })
   } catch (err) {
@@ -633,7 +897,12 @@ masterRouter.get('/permissions', authRequired, async (_req, res, next) => {
 masterRouter.post('/roles', authRequired, requirePermission('roles.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const role = await createCustomRole(req.body ?? {}, actor.email)
+    const role = await createCustomRole(req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.status(201).json({ role })
   } catch (err) {
     next(err)
@@ -643,7 +912,12 @@ masterRouter.post('/roles', authRequired, requirePermission('roles.manage'), asy
 masterRouter.put('/roles/:id', authRequired, requirePermission('roles.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    const role = await updateCustomRole(String(req.params.id), req.body ?? {}, actor.email)
+    const role = await updateCustomRole(String(req.params.id), req.body ?? {}, {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ role })
   } catch (err) {
     next(err)
@@ -653,26 +927,38 @@ masterRouter.put('/roles/:id', authRequired, requirePermission('roles.manage'), 
 masterRouter.delete('/roles/:id', authRequired, requirePermission('roles.manage'), async (req, res, next) => {
   try {
     const actor = (req as AuthedRequest).user
-    await deleteCustomRole(String(req.params.id), actor.email)
+    await deleteCustomRole(String(req.params.id), {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      permissions: actor.permissions ?? [],
+    })
     res.json({ ok: true })
   } catch (err) {
     next(err)
   }
 })
 
-masterRouter.get('/audit-log', authRequired, async (_req, res, next) => {
+masterRouter.get('/audit-log', authRequired, requirePermission('audit.view'), async (req, res, next) => {
   try {
     const supabase = getSupabase()
-    const { data, error } = await supabase
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 500)
+    const offset = Math.max(Number(req.query.offset) || 0, 0)
+    const { data, error, count } = await supabase
       .from('audit_log')
-      .select('*')
+      .select('*', { count: 'exact' })
       .order('timestamp', { ascending: false })
-      .limit(200)
+      .range(offset, offset + limit - 1)
     if (error) {
-      res.status(500).json({ error: `Failed to load audit log: ${error?.message}` })
-      return
+      throw new Error(`Failed to load audit log: ${error?.message}`)
     }
-    res.json({ auditLog: data ?? [] })
+    const rows = data ?? []
+    const total = count ?? offset + rows.length
+    res.json({
+      auditLog: rows,
+      total,
+      hasMore: offset + rows.length < total,
+    })
   } catch (err) {
     next(err)
   }
@@ -701,7 +987,7 @@ function parseBudgetLines(raw: string | null | undefined): BudgetLine[] {
         id: String(row.id ?? ''),
         fy: String(row.fy ?? ''),
         cost_element: String(row.cost_element ?? ''),
-        amount: Number(row.amount ?? 0) || 0,
+        amount: Math.max(0, Math.round((Number(row.amount ?? 0) || 0) * 100) / 100),
         notes: String(row.notes ?? ''),
       }))
       .filter((row) => row.fy && row.cost_element)
@@ -710,7 +996,7 @@ function parseBudgetLines(raw: string | null | undefined): BudgetLine[] {
   }
 }
 
-masterRouter.get('/budgets', authRequired, async (_req, res, next) => {
+masterRouter.get('/budgets', authRequired, requirePermission('reports.view'), async (_req, res, next) => {
   try {
     const supabase = getSupabase()
     const { data, error } = await supabase
@@ -719,8 +1005,7 @@ masterRouter.get('/budgets', authRequired, async (_req, res, next) => {
       .eq('key', BUDGET_SETTING_KEY)
       .maybeSingle()
     if (error) {
-      res.status(500).json({ error: `Failed to load budgets: ${error.message}` })
-      return
+      throw new Error(`Failed to load budgets: ${error.message}`)
     }
     res.json({ budgets: parseBudgetLines(data?.value) })
   } catch (err) {
@@ -747,8 +1032,7 @@ masterRouter.put('/budgets', authRequired, requireRole('admin'), async (req, res
       .eq('key', BUDGET_SETTING_KEY)
       .maybeSingle()
     if (loadError) {
-      res.status(500).json({ error: `Failed to load budgets: ${loadError.message}` })
-      return
+      throw new Error(`Failed to load budgets: ${loadError.message}`)
     }
     const stored = parseBudgetLines(existing?.value)
     const previous = stored.filter((row) => row.fy === fy)
@@ -759,7 +1043,7 @@ masterRouter.put('/budgets', authRequired, requireRole('admin'), async (req, res
         id: String(row.id || crypto.randomUUID()),
         fy,
         cost_element: String(row.cost_element).trim(),
-        amount: Math.max(0, Number(row.amount ?? 0) || 0),
+        amount: Math.max(0, Math.round((Number(row.amount ?? 0) || 0) * 100) / 100),
         notes: String(row.notes ?? '').trim(),
       }))
     const seen = new Set<string>()
@@ -774,7 +1058,7 @@ masterRouter.put('/budgets', authRequired, requireRole('admin'), async (req, res
       const old = previous.find((x) => x.cost_element.toUpperCase() === row.cost_element.toUpperCase())
       return isBudgetIncrease(old?.amount, row.amount)
     })
-    const master = Boolean(req.body?.masterAccess)
+    const master = hasMasterAccess(req)
     if (increasing && !master) {
       res.status(403).json({
         error: 'Budget increase requires Master Access',
@@ -791,7 +1075,7 @@ masterRouter.put('/budgets', authRequired, requireRole('admin'), async (req, res
       .from('app_settings')
       .upsert({ key: BUDGET_SETTING_KEY, value: JSON.stringify(all) }, { onConflict: 'key' })
     if (saveError) {
-      res.status(400).json({ error: saveError.message })
+      res.status(400).json({ error: publicDbError(saveError, 'Could not save the change.') })
       return
     }
     res.json({ budgets: unique, fy })
@@ -813,8 +1097,8 @@ function parseAccrualOverrides(raw: string | null | undefined): AccrualOverride[
     if (!Array.isArray(parsed)) return []
     return parsed
       .filter((row): row is Record<string, unknown> => !!row && typeof row === 'object')
-      .map((row) => ({ fy: String(row.fy ?? ''), amount: Number(row.amount) }))
-      .filter((row) => row.fy && Number.isFinite(row.amount))
+      .map((row) => ({ fy: String(row.fy ?? ''), amount: Math.round(Number(row.amount) * 100) / 100 }))
+      .filter((row) => row.fy && Number.isFinite(row.amount) && row.amount >= 0)
   } catch {
     return []
   }
@@ -825,7 +1109,7 @@ async function loadAccrualSnapshot(fy: string) {
   const [{ data: setting }, { data: invoiceRows }, { data: poRows }] = await Promise.all([
     supabase.from('app_settings').select('value').eq('key', ACCRUAL_SETTING_KEY).maybeSingle(),
     supabase.from('invoices').select('id, invoice_no, invoice_date, service_from, service_to, amount, approved_amount, status'),
-    supabase.from('po_versions').select('status, released_amount, amount, invoices(invoice_date, service_from, service_to)'),
+    supabase.from('po_versions').select('status, released_amount, amount, invoices(invoice_date, service_from, service_to, amount, approved_amount)'),
   ])
   const override = parseAccrualOverrides(setting?.value).find((row) => row.fy === fy)?.amount ?? null
   const invoices = (invoiceRows ?? []) as Array<{
@@ -842,7 +1126,19 @@ async function loadAccrualSnapshot(fy: string) {
     status?: unknown
     released_amount?: unknown
     amount?: unknown
-    invoices?: { invoice_date?: string | null; service_from?: string | null; service_to?: string | null } | { invoice_date?: string | null; service_from?: string | null; service_to?: string | null }[] | null
+    invoices?: {
+      invoice_date?: string | null
+      service_from?: string | null
+      service_to?: string | null
+      amount?: unknown
+      approved_amount?: unknown
+    } | Array<{
+      invoice_date?: string | null
+      service_from?: string | null
+      service_to?: string | null
+      amount?: unknown
+      approved_amount?: unknown
+    }> | null
   }>
   const shapedPos = pos.map((p) => ({
     ...p,
@@ -850,7 +1146,7 @@ async function loadAccrualSnapshot(fy: string) {
   }))
   const snap = accrualForFy(fy, invoices, shapedPos, override)
   const unpaidInvoices = invoices
-    .filter((i) => invoiceBudgetFy(i) === fy && String(i.status ?? '') !== 'Paid')
+    .filter((i) => invoiceBudgetFy(i) === fy && isAccrualOpenStatus(i.status))
     .map((i) => ({
       id: i.id,
       invoice_no: i.invoice_no,
@@ -863,7 +1159,7 @@ async function loadAccrualSnapshot(fy: string) {
   return { ...snap, invoices: unpaidInvoices }
 }
 
-masterRouter.get('/accruals', authRequired, async (req, res, next) => {
+masterRouter.get('/accruals', authRequired, requirePermission('reports.view'), async (req, res, next) => {
   try {
     const fy = String(req.query?.fy ?? '').trim()
     if (!fy) {
@@ -887,14 +1183,14 @@ masterRouter.put('/accruals', authRequired, requireRole('admin'), async (req, re
       res.status(400).json({ error: 'fy is required' })
       return
     }
-    if (!req.body?.masterAccess) {
+    if (!hasMasterAccess(req)) {
       res.status(403).json({ error: 'Accrual override requires Master Access', code: 'MASTER_ACCESS_REQUIRED' })
       return
     }
     const raw = req.body?.override
     let override: number | null = null
     if (raw !== null && raw !== undefined && raw !== '') {
-      override = Number(raw)
+      override = Math.round(Number(raw) * 100) / 100
       if (!Number.isFinite(override) || override < 0) {
         res.status(400).json({ error: 'override must be a non-negative number or null' })
         return
@@ -907,8 +1203,7 @@ masterRouter.put('/accruals', authRequired, requireRole('admin'), async (req, re
       .eq('key', ACCRUAL_SETTING_KEY)
       .maybeSingle()
     if (loadError) {
-      res.status(500).json({ error: `Failed to load accruals: ${loadError.message}` })
-      return
+      throw new Error(`Failed to load accruals: ${loadError.message}`)
     }
     const next = parseAccrualOverrides(existing?.value).filter((row) => row.fy !== fy)
     if (override != null) next.push({ fy, amount: override })
@@ -916,7 +1211,7 @@ masterRouter.put('/accruals', authRequired, requireRole('admin'), async (req, re
       .from('app_settings')
       .upsert({ key: ACCRUAL_SETTING_KEY, value: JSON.stringify(next) }, { onConflict: 'key' })
     if (saveError) {
-      res.status(400).json({ error: saveError.message })
+      res.status(400).json({ error: publicDbError(saveError, 'Could not save the change.') })
       return
     }
     res.json(await loadAccrualSnapshot(fy))

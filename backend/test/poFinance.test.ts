@@ -40,6 +40,29 @@ describe('poFinance', () => {
     assert.equal(poReleasedAmount({ status: 'Generated', amount: 90, released_amount: 90 }), 0)
     assert.equal(poReleasedAmount({ status: 'Cleared', amount: 90, released_amount: 88 }), 88)
     assert.equal(poReleasedAmount({ status: 'Cleared', amount: 90, released_amount: null }), 90)
+    assert.equal(poReleasedAmount({ status: 'Cleared', amount: 90, released_amount: 0 }), 90)
+    assert.equal(poReleasedAmount({ status: 'Cleared', amount: 90, released_amount: '0.00' }), 90)
+  })
+
+  it('recovers a cleared legacy zero release from the linked invoice', () => {
+    assert.equal(
+      poReleasedAmount({
+        status: 'Cleared',
+        amount: 0,
+        released_amount: null,
+        invoices: { amount: 100, approved_amount: 90 },
+      }),
+      90,
+    )
+    assert.equal(
+      poReleasedAmount({
+        status: 'Cleared',
+        amount: 0,
+        released_amount: null,
+        invoices: { amount: 100, approved_amount: 0 },
+      }),
+      100,
+    )
   })
 
   it('recognises finance officials', () => {

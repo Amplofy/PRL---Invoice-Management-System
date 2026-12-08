@@ -20,7 +20,7 @@ import GroupByPicker from '../components/ui/GroupByPicker'
 import SummaryCards from '../components/ui/SummaryCards'
 import { sortRows, dateSortValue, type SortDirection } from '../lib/export'
 import { downloadTableWorkbook } from '../lib/analysisWorkbook'
-import { useColumnVisibility } from '../lib/columns'
+import { useColumnVisibility, prioritiesFrom, type ColumnPriority } from '../lib/columns'
 import { applyFilters, type FilterColumnDef, type FilterLogic, type FilterState } from '../lib/filters'
 import { groupRows } from '../lib/grouping'
 import { emitCrossModule } from '../lib/store'
@@ -38,17 +38,17 @@ interface PendingFollowup {
   email: string
 }
 
-const FOLLOWUP_COLUMN_DEFS = [
-  { key: 'invoice', label: 'Invoice' },
-  { key: 'date', label: 'Date' },
-  { key: 'days_pending', label: 'Days Pending' },
-  { key: 'vendor', label: 'Vendor' },
-  { key: 'contract', label: 'Contract' },
-  { key: 'email', label: 'Email' },
-  { key: 'amount', label: 'Amount' },
+const FOLLOWUP_COLUMN_DEFS: Array<{ key: string; label: string; priority: ColumnPriority }> = [
+  { key: 'invoice', label: 'Invoice', priority: 1 },
+  { key: 'date', label: 'Date', priority: 2 },
+  { key: 'days_pending', label: 'Days Pending', priority: 4 },
+  { key: 'vendor', label: 'Vendor', priority: 1 },
+  { key: 'contract', label: 'Contract', priority: 3 },
+  { key: 'email', label: 'Email', priority: 3 },
+  { key: 'amount', label: 'Amount', priority: 1 },
 ]
 
-const FOLLOWUP_DEFAULT_COLUMNS = ['invoice', 'date', 'vendor', 'contract', 'email', 'amount']
+const FOLLOWUP_DEFAULT_COLUMNS = ['invoice', 'date', 'vendor', 'amount']
 
 const FOLLOWUP_FILTER_COLUMNS: FilterColumnDef[] = [
   { key: 'invoiceNo', label: 'Invoice', type: 'text' },
@@ -89,9 +89,10 @@ export default function FollowupsPage() {
   const [filterLogic, setFilterLogic] = useState<FilterLogic>('and')
   const [groupKey, setGroupKey] = useState<string | null>(null)
   const col = useColumnVisibility(
-    'prl-eoms-cols-followups',
+    'prl-eoms-cols-followups-v2',
     FOLLOWUP_COLUMN_DEFS.map((c) => c.key),
     FOLLOWUP_DEFAULT_COLUMNS,
+    prioritiesFrom(FOLLOWUP_COLUMN_DEFS),
   )
   const toast = useToast()
   const { guardWrite } = useFyLock()
@@ -375,10 +376,11 @@ export default function FollowupsPage() {
         </div>
         <ColumnsButton
           columns={FOLLOWUP_COLUMN_DEFS}
-          isVisible={col.show}
+          isVisible={col.selected}
           onToggle={col.toggle}
           onReset={col.reset}
           hiddenCount={col.hiddenCount}
+          autoHiddenCount={col.autoHiddenCount}
         />
         <GroupByPicker options={GROUP_BY_FOLLOWUP} value={groupKey} onChange={setGroupKey} />
       </DataToolbar>

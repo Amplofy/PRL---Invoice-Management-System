@@ -3,25 +3,31 @@ import {
   Upload, Send, CheckCircle2, ArrowLeftRight, ArrowRight,
   Hash, Calendar, Type as TypeIcon, Equal, SlidersHorizontal, ListOrdered,
   RotateCcw, X, ChevronDown, Info, Layers, FileSpreadsheet, Plus, Wand2,
-  Search, Bookmark, BookmarkPlus, Trash2, Columns3,
+  Search, Bookmark, BookmarkPlus, Trash2, Columns3, FileText, Link2,
+  ShieldCheck, Download, Eye, Clock3,
 } from 'lucide-react'
-import { apiUpload, apiGet, apiPost } from '../lib/api'
-import { downloadTableWorkbook } from '../lib/analysisWorkbook'
+import { apiUpload, apiGet } from '../lib/api'
 import { templatesFor } from '../lib/emailTemplates'
 import { dispatchDrafts, draftFits } from '../lib/mailer'
 import { buildDiscrepancyDraft } from '../lib/mailCompose'
 import {
   profileFile, keyCandidates, suggestPairs, verify, narrate, customCandidate,
   type FileProfile, type MatchStrategy, type ValueKind, type KeyCandidate,
-  type ColumnPair, type VerifyOutcome, type PairConfig,
+  type ColumnPair, type VerifyOutcome, type PairConfig, type KeyMode,
 } from '../lib/deltaEngine'
 import { detectUnit, UNITS, type UnitDef } from '../lib/units'
 import { isDemoMode } from '../lib/supabase'
-import { parseLocalGroups } from '../lib/importParser'
+import { parseLocalGroups, type LocalPdfDocument } from '../lib/importParser'
 import {
   loadDeltaMethods, saveDeltaMethod, deleteDeltaMethod, methodGaps,
   type SavedDeltaMethod,
 } from '../lib/deltaMethods'
+import { applyLinks, buildLink, type LinkSource } from '../lib/deltaLinks'
+import { auditComparison, type QualityReport } from '../lib/deltaQuality'
+import {
+  exportDelta, type DeltaExportOptions, type DeltaExportSource,
+} from '../lib/deltaExport'
+import { InspectPanel, LinkPanel, ExportPanel } from '../components/delta/DeltaPanels'
 import { useToast } from '../components/ui/Toast'
 import PageHeader from '../components/PageHeader'
 import GlassCard from '../components/ui/GlassCard'
@@ -39,6 +45,12 @@ interface ParsedGroup {
   rows: Record<string, unknown>[]
   columns: string[]
   warnings?: string[]
+  source?: 'table' | 'text' | 'ocr' | 'lines' | 'empty' | 'sheet' | 'csv'
+  confidence?: number
+  pageNumber?: number
+  tableNumber?: number
+  textPreview?: string
+  truncated?: boolean
 }
 
 interface Slot {
@@ -49,6 +61,35 @@ interface Slot {
   selectedGroups: string[]
   rows: Record<string, unknown>[]
   columns: string[]
+  document?: LocalPdfDocument
+  links: LinkSource[]
+}
+
+type ParsedFilePayload = {
+  fileName: string
+  format: string
+  groups: ParsedGroup[]
+  document?: LocalPdfDocument
+}
+
+type Cadence = 'one-off' | 'daily' | 'weekly' | 'monthly' | 'quarterly'
+
+const CADENCES: Array<{ id: Cadence; label: string }> = [
+  { id: 'one-off', label: 'One-off review' },
+  { id: 'daily', label: 'Daily check' },
+  { id: 'weekly', label: 'Weekly review' },
+  { id: 'monthly', label: 'Monthly review' },
+  { id: 'quarterly', label: 'Quarterly review' },
+]
+
+const SOURCE_LABEL: Record<string, string> = {
+  table: 'Vector table',
+  text: 'Text table',
+  ocr: 'OCR scan',
+  lines: 'Line fallback',
+  empty: 'No table',
+  sheet: 'Worksheet',
+  csv: 'CSV file',
 }
 
 const TYPE_ICON: Record<ValueKind, React.ReactNode> = {
@@ -85,11 +126,11 @@ const TEMPERATURE_TARGETS = UNITS.filter((u) => u.kind === 'temperature')
 const ROW_CAP = 250
 
 function acceptList(): string {
-  return isDemoMode() ? '.csv,.xlsx,.xls' : '.csv,.xlsx,.xls,.pdf'
+  return '.csv,.xlsx,.pdf'
 }
 
 function formatHint(): string {
-  return isDemoMode() ? 'CSV, XLSX or XLS' : 'CSV, XLSX, XLS or PDF'
+  return 'CSV, XLSX or PDF'
 }
 
 function kindOf(profile: FileProfile | null, col: string): ValueKind {
@@ -154,10 +195,58 @@ function unitNoun(format: string, n: number): string {
   return n === 1 ? 'table' : 'tables'
 }
 
+async function parseFilePayload(file: File, which: 'a' | 'b' | 'link'): Promise<ParsedFilePayload> {
+  if (isDemoMode()) return parseLocalGroups(file) as Promise<ParsedFilePayload>
+  const form = new FormData()
+  form.append('file', file)
+  form.append('which', which)
+  return apiUpload<ParsedFilePayload>('/api/compare/parse', form)
+}
+
+function sourceConfidenceFor(...slots: Array<Slot | null>): number {
+  const scores: number[] = []
+  for (const slot of slots) {
+    if (!slot || slot.format !== 'pdf') continue
+    const selected = slot.groups.filter((group) => (slot.selectedGroups ?? []).includes(group.name))
+    for (const group of selected) {
+      if (typeof group.confidence === 'number') scores.push(group.confidence)
+    }
+  }
+  if (scores.length === 0) return 1
+  return scores.reduce((sum, score) => sum + score, 0) / scores.length
+}
+
 export default function DeltaAnalystPage() {
   const [fileA, setFileA] = useState<Slot | null>(null)
   const [fileB, setFileB] = useState<Slot | null>(null)
   const [busy, setBusy] = useState<'A' | 'B' | null>(null)
+  const [keyMode, setKeyMode] = useState<KeyMode>('smart')
+  const [cadence, setCadence] = useState<Cadence>('one-off')
+
+  const [inspectSide, setInspectSide] = useState<'A' | 'B' | null>(null)
+  const [inspectGroup, setInspectGroup] = useState('')
+
+  const [linkSide, setLinkSide] = useState<'A' | 'B' | null>(null)
+  const [linkBusy, setLinkBusy] = useState(false)
+  const [linkParsed, setLinkParsed] = useState<ParsedFilePayload | null>(null)
+  const [linkGroup, setLinkGroup] = useState('')
+  const [linkBaseKey, setLinkBaseKey] = useState('')
+  const [linkKey, setLinkKey] = useState('')
+  const [linkColumns, setLinkColumns] = useState<string[]>([])
+  const [linkLabel, setLinkLabel] = useState('')
+
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportOptions, setExportOptions] = useState<DeltaExportOptions>({
+    format: 'xlsx',
+    filename: 'delta-comparison-report',
+    includeAllRows: true,
+    includeSummary: true,
+    includeMapping: true,
+    includeSources: true,
+    includeQuality: true,
+    includePdfPreview: true,
+  })
+  const [exporting, setExporting] = useState(false)
 
   const [chosenId, setChosenId] = useState<string | null>(null)
   const [customCand, setCustomCand] = useState<KeyCandidate | null>(null)
@@ -173,18 +262,25 @@ export default function DeltaAnalystPage() {
   const [view, setView] = useState<ViewFilter>('deltas')
   const [query, setQuery] = useState('')
   const [reviewed, setReviewed] = useState<Set<string>>(new Set())
-  const [comparisonId, setComparisonId] = useState<string | null>(null)
   const [sendOpen, setSendOpen] = useState(false)
   const [vendors, setVendors] = useState<Array<{ id: string; name: string; email?: string | null }>>([])
   const [vendorId, setVendorId] = useState('')
   const [notes, setNotes] = useState('')
   const [sending, setSending] = useState(false)
-  const [delivery, setDelivery] = useState<'outlook' | 'service'>('outlook')
   const [templateId, setTemplateId] = useState('discrepancy-standard')
   const [department, setDepartment] = useState('Finance')
-  const [serviceConfigured, setServiceConfigured] = useState(false)
 
   const [saved, setSaved] = useState<SavedDeltaMethod[]>(() => loadDeltaMethods())
+
+  useEffect(() => {
+    const clear = () => {
+      setSaved([])
+      setFileA(null)
+      setFileB(null)
+    }
+    window.addEventListener('prl:session-ended', clear)
+    return () => window.removeEventListener('prl:session-ended', clear)
+  }, [])
   const [customOpen, setCustomOpen] = useState(false)
   const [methodName, setMethodName] = useState('')
   const [customStrategy, setCustomStrategy] = useState<MatchStrategy>('exact')
@@ -198,19 +294,7 @@ export default function DeltaAnalystPage() {
     async (file: File, target: 'A' | 'B') => {
       setBusy(target)
       try {
-        let parsed: { fileName: string; format: string; groups: ParsedGroup[] }
-        let storedName: string
-        if (isDemoMode()) {
-          parsed = await parseLocalGroups(file)
-          storedName = parsed.fileName
-        } else {
-          const form = new FormData()
-          form.append('file', file)
-          form.append('which', target.toLowerCase())
-          parsed = await apiUpload<{ fileName: string; format: string; groups: ParsedGroup[] }>('/api/compare/parse', form)
-          const uploaded = await apiUpload<{ fileName: string }>('/api/uploads', form)
-          storedName = uploaded.fileName || parsed.fileName
-        }
+        const parsed = await parseFilePayload(file, target.toLowerCase() as 'a' | 'b')
         const groups = (parsed.groups ?? []).map((g) => ({
           ...g,
           rows: g.rows ?? [],
@@ -219,20 +303,28 @@ export default function DeltaAnalystPage() {
         }))
         const best = pickBestSlotGroup(groups)
         if (!best) throw new Error('No readable rows found in the file')
-        const merged = mergeSlotGroups([best])
+        const usable = groups.filter((group) => group.rows.length > 0)
+        // PDFs usually carry one table per page; open every readable page so a
+        // multi-page statement is compared in full. Spreadsheets keep the best
+        // sheet to avoid mixing unrelated tabs.
+        const initial = parsed.format === 'pdf' && usable.length > 1 ? usable : [best]
+        const merged = mergeSlotGroups(initial)
         const slot: Slot = {
-          fileName: storedName,
+          fileName: parsed.fileName,
           format: parsed.format,
           groups,
-          selectedGroup: best.name,
-          selectedGroups: [best.name],
+          selectedGroup: initial.map((group) => group.name).join(', '),
+          selectedGroups: initial.map((group) => group.name),
           rows: merged.rows,
           columns: merged.columns,
+          document: parsed.document,
+          links: [],
         }
         if (target === 'A') setFileA(slot)
         else setFileB(slot)
         const extra = groups.length > 1 ? ` · ${groups.length} ${unitNoun(parsed.format, groups.length)} detected` : ''
-        toast.success(`File ${target} loaded`, `${best.rowCount} rows · ${best.columns.length} columns${extra}`)
+        const combined = initial.length > 1 ? ` · ${initial.length} combined` : ''
+        toast.success(`File ${target} loaded`, `${merged.rows.length} rows · ${merged.columns.length} columns${extra}${combined}`)
       } catch (e) {
         toast.error(`Could not read file ${target}`, (e as Error).message)
       } finally {
@@ -241,6 +333,30 @@ export default function DeltaAnalystPage() {
     },
     [toast],
   )
+
+  const activeA = useMemo(
+    () => (fileA ? applyLinks(fileA.rows, fileA.columns, fileA.links ?? []) : null),
+    [fileA],
+  )
+  const activeB = useMemo(
+    () => (fileB ? applyLinks(fileB.rows, fileB.columns, fileB.links ?? []) : null),
+    [fileB],
+  )
+  const colsA = useMemo(() => activeA?.columns ?? [], [activeA])
+  const colsB = useMemo(() => activeB?.columns ?? [], [activeB])
+  const inspectFile = useMemo(() => {
+    if (!inspectSide) return null
+    const base = inspectSide === 'A' ? fileA : fileB
+    if (!base) return null
+    const active = inspectSide === 'A' ? activeA : activeB
+    return {
+      ...base,
+      rows: active?.rows ?? base.rows,
+      columns: active?.columns ?? base.columns,
+      links: active?.links ?? base.links ?? [],
+    }
+  }, [inspectSide, fileA, fileB, activeA, activeB])
+
 
   const takeFiles = (side: 'A' | 'B', files: FileList | File[]) => {
     const list = Array.from(files).filter(Boolean)
@@ -258,13 +374,17 @@ export default function DeltaAnalystPage() {
     setFileB(null)
     setPairs([])
     setReviewed(new Set())
-    setComparisonId(null)
     setChosenId(null)
     setCustomCand(null)
     setAddA('')
     setAddB('')
     setShowMethods(false)
     setQuery('')
+    setKeyMode('smart')
+    setCadence('one-off')
+    setInspectSide(null)
+    setLinkSide(null)
+    setExportOpen(false)
   }
 
   const selectGroup = (which: 'A' | 'B', name: string) => {
@@ -292,15 +412,17 @@ export default function DeltaAnalystPage() {
 
   const analysis = useMemo(() => {
     if (!fileA || !fileB) return null
-    const bp = profileFile(fileA.rows, fileA.columns)
-    const cp = profileFile(fileB.rows, fileB.columns)
-    const cands = keyCandidates(fileA.rows, fileB.rows, bp, cp)
+    const rowsA = activeA?.rows ?? []
+    const rowsB = activeB?.rows ?? []
+    const bp = profileFile(rowsA, colsA)
+    const cp = profileFile(rowsB, colsB)
+    const cands = keyCandidates(rowsA, rowsB, bp, cp, keyMode)
     if (customCand) {
-      const live = customCandidate(fileA.rows, fileB.rows, customCand.strategy, customCand.baseCols, customCand.compareCols)
+      const live = customCandidate(rowsA, rowsB, customCand.strategy, customCand.baseCols, customCand.compareCols, keyMode)
       return { bp, cp, cands: [live, ...cands.filter((c) => c.id !== live.id)] }
     }
     return { bp, cp, cands }
-  }, [fileA, fileB, customCand])
+  }, [fileA, fileB, activeA, activeB, colsA, colsB, customCand, keyMode])
 
   const candidate = useMemo(
     () => analysis?.cands.find((c) => c.id === chosenId) ?? analysis?.cands[0] ?? null,
@@ -313,7 +435,7 @@ export default function DeltaAnalystPage() {
       skipSuggest.current = false
       return
     }
-    setPairs(suggestPairs(fileA.columns, fileB.columns, candidate.baseCols, candidate.compareCols))
+    setPairs(suggestPairs(colsA, colsB, candidate.baseCols, candidate.compareCols))
     setAddA('')
     setAddB('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -331,57 +453,210 @@ export default function DeltaAnalystPage() {
   const outcome = useMemo(() => {
     if (!fileA || !fileB || !analysis || !candidate || pairs.length === 0) return null
     return verify(
-      fileA.rows,
-      fileB.rows,
+      activeA?.rows ?? [],
+      activeB?.rows ?? [],
       analysis.bp,
       analysis.cp,
       candidate,
       pairs.map(cfgFor),
-      { numericTolerance: Number(numTol) || 0, dateToleranceDays: Number(dateTol) || 0 },
+      { numericTolerance: Number(numTol) || 0, dateToleranceDays: Number(dateTol) || 0, keyMode },
       analysis.cands,
     )
-  }, [fileA, fileB, analysis, candidate, pairs, cfgFor, numTol, dateTol])
+  }, [activeA, activeB, fileA, fileB, analysis, candidate, pairs, cfgFor, numTol, dateTol, keyMode])
 
   const narration = useMemo(
     () => (outcome && candidate ? narrate(outcome, candidate, pairs) : []),
     [outcome, candidate, pairs],
   )
 
-  useEffect(() => {
-    if (isDemoMode()) return
-    if (!outcome || !candidate || !fileA || !fileB) return
-    const t = setTimeout(async () => {
-      try {
-        const savedCmp = await apiPost<{ comparisonId: string }>('/api/compare', {
-          baseFileName: fileA.fileName,
-          compareFileName: fileB.fileName,
-          joinKey: `${candidate.strategy}: ${candidate.baseCols.join('+') || 'position'} ↔ ${candidate.compareCols.join('+') || 'position'}`,
-          columns: pairs.map((p) => p.baseCol),
-          tolerance: Number(numTol) || 0,
-          mismatches: outcome.rows.flatMap((r) =>
-            r.cells.filter((c) => c.status === 'mismatch').map((c) => ({
-              keyValue: r.key,
-              column: c.column,
-              baseValue: c.baseValue,
-              compareValue: c.compareValue,
-            })),
-          ),
-          missingInCompare: outcome.rows.filter((r) => r.status === 'missing_in_compare').map((r) => ({ keyValue: r.key })),
-          missingInBase: outcome.rows.filter((r) => r.status === 'missing_in_base').map((r) => ({ keyValue: r.key })),
-          summary: { totalRows: outcome.summary.totalRows, matchedRows: outcome.summary.matchedRows },
-        })
-        setComparisonId(savedCmp.comparisonId)
-      } catch {
-        /* persistence is best-effort */
+  const quality = useMemo<QualityReport | null>(() => {
+    if (!outcome || !analysis || !candidate) return null
+    const linkCoverage = [...(activeA?.links ?? []), ...(activeB?.links ?? [])].reduce(
+      (acc, link) => ({ matched: acc.matched + link.matched, total: acc.total + link.matched + link.unmatched }),
+      { matched: 0, total: 0 },
+    )
+    return auditComparison({
+      baseRows: activeA?.rows ?? [],
+      compareRows: activeB?.rows ?? [],
+      baseProfile: analysis.bp,
+      compareProfile: analysis.cp,
+      candidate,
+      outcome,
+      pairs,
+      sourceConfidence: sourceConfidenceFor(fileA, fileB),
+      linkCoverage,
+    })
+  }, [outcome, analysis, candidate, pairs, activeA, activeB, fileA, fileB])
+
+  const exportSources = useMemo<DeltaExportSource[]>(() => {
+    const build = (side: 'A' | 'B', slot: Slot | null, active: typeof activeA): DeltaExportSource | null => {
+      if (!slot) return null
+      return {
+        side,
+        fileName: slot.fileName,
+        format: slot.format,
+        rowCount: active?.rows.length ?? slot.rows.length,
+        columnCount: active?.columns.length ?? slot.columns.length,
+        groups: slot.groups.map((group) => ({
+          name: group.name,
+          rowCount: group.rowCount,
+          columns: group.columns,
+          source: group.source,
+          confidence: group.confidence,
+          pageNumber: group.pageNumber,
+          tableNumber: group.tableNumber,
+          textPreview: group.textPreview,
+          warnings: group.warnings,
+        })),
+        document: slot.document,
+        links: active?.links ?? slot.links ?? [],
+        linkedRows: (active?.links?.length ?? 0) > 0 ? active?.rows : undefined,
       }
-    }, 900)
-    return () => clearTimeout(t)
-  }, [outcome, candidate, fileA, fileB, pairs, numTol])
+    }
+    return [build('A', fileA, activeA), build('B', fileB, activeB)].filter(
+      (source): source is DeltaExportSource => source !== null,
+    )
+  }, [fileA, fileB, activeA, activeB])
+
+  const runExport = async () => {
+    if (!outcome || !quality || !candidate || !fileA || !fileB) return
+    setExporting(true)
+    try {
+      const ok = await exportDelta(
+        {
+          baseName: fileA.fileName,
+          compareName: fileB.fileName,
+          generatedAt: new Date().toLocaleString(),
+          cadence: CADENCES.find((item) => item.id === cadence)?.label ?? cadence,
+          candidate,
+          pairs,
+          outcome,
+          quality,
+          sources: exportSources,
+          visibleRows,
+          notes,
+        },
+        exportOptions,
+      )
+      if (!ok) {
+        toast.error('Export window was blocked', 'Allow pop-ups to print or save the PDF report.')
+      } else {
+        toast.success(
+          exportOptions.format === 'pdf' ? 'Print report opened' : 'Report exported',
+          exportOptions.format === 'pdf' ? 'Choose “Save as PDF” in the print dialog.' : exportOptions.filename,
+        )
+        setExportOpen(false)
+      }
+    } catch (error) {
+      toast.error('Export failed', (error as Error).message)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const openInspect = (side: 'A' | 'B') => {
+    const slot = side === 'A' ? fileA : fileB
+    setInspectSide(side)
+    setInspectGroup((slot?.selectedGroups ?? [])[0] ?? slot?.groups[0]?.name ?? '')
+  }
+
+  const startLink = (side: 'A' | 'B') => {
+    setLinkSide(side)
+    setLinkParsed(null)
+    setLinkGroup('')
+    setLinkKey('')
+    setLinkColumns([])
+    setLinkLabel('')
+    setLinkBaseKey((side === 'A' ? colsA : colsB)[0] ?? '')
+  }
+
+  const linkGroupData = useMemo(() => {
+    if (!linkParsed) return null
+    return linkParsed.groups.find((group) => group.name === linkGroup) ?? linkParsed.groups[0] ?? null
+  }, [linkParsed, linkGroup])
+
+  const linkPreview = useMemo(() => {
+    if (!linkSide || !linkGroupData || !linkBaseKey || !linkKey || linkColumns.length === 0) return null
+    const active = linkSide === 'A' ? activeA : activeB
+    if (!active) return null
+    const link = buildLink(linkSide, {
+      label: linkLabel || linkParsed?.fileName || 'Linked data',
+      fileName: linkParsed?.fileName ?? '',
+      format: linkParsed?.format ?? '',
+      groupName: linkGroupData.name,
+      baseKey: linkBaseKey,
+      linkKey,
+      columns: linkColumns,
+      rows: linkGroupData.rows,
+    })
+    return applyLinks(active.rows, active.columns, [link])
+  }, [linkSide, linkGroupData, linkBaseKey, linkKey, linkColumns, linkLabel, linkParsed, activeA, activeB])
+
+  const chooseLinkFile = async (files: FileList | null) => {
+    const file = files?.[0]
+    if (!file) return
+    setLinkBusy(true)
+    try {
+      const parsed = await parseFilePayload(file, 'link')
+      const groups = (parsed.groups ?? []).map((group) => ({
+        ...group,
+        rows: group.rows ?? [],
+        columns: group.columns?.length ? group.columns : inferSlotColumns(group.rows ?? []),
+        rowCount: group.rowCount ?? (group.rows ?? []).length,
+      }))
+      const best = pickBestSlotGroup(groups)
+      if (!best) throw new Error('No readable rows found in the link file')
+      setLinkParsed({ ...parsed, groups })
+      setLinkGroup(best.name)
+      setLinkLabel(parsed.fileName.replace(/\.[^.]+$/, ''))
+      setLinkKey(best.columns[0] ?? '')
+      setLinkColumns(best.columns.slice(1, 7))
+    } catch (error) {
+      toast.error('Could not read link file', (error as Error).message)
+    } finally {
+      setLinkBusy(false)
+    }
+  }
+
+  const addLink = () => {
+    if (!linkSide || !linkGroupData || !linkBaseKey || !linkKey || linkColumns.length === 0) {
+      toast.error('Choose the key and at least one column to link')
+      return
+    }
+    const target = linkSide === 'A' ? fileA : fileB
+    if (!target) return
+    const link = buildLink(linkSide, {
+      label: linkLabel || linkParsed?.fileName || 'Linked data',
+      fileName: linkParsed?.fileName ?? '',
+      format: linkParsed?.format ?? '',
+      groupName: linkGroupData.name,
+      baseKey: linkBaseKey,
+      linkKey,
+      columns: linkColumns,
+      rows: linkGroupData.rows,
+    })
+    const current = applyLinks(target.rows, target.columns, target.links ?? [])
+    const joined = applyLinks(current.rows, current.columns, [...(target.links ?? []), link])
+    const linkedLink = joined.links[joined.links.length - 1] ?? link
+    const updated: Slot = { ...target, links: [...(target.links ?? []), linkedLink] }
+    if (linkSide === 'A') setFileA(updated)
+    else setFileB(updated)
+    setLinkSide(null)
+    toast.success('Linked data added', `${linkColumns.length} column(s) joined to file ${linkSide}`)
+  }
+
+  const removeLink = (side: 'A' | 'B', id: string) => {
+    const target = side === 'A' ? fileA : fileB
+    if (!target) return
+    const updated: Slot = { ...target, links: (target.links ?? []).filter((link) => link.id !== id) }
+    if (side === 'A') setFileA(updated)
+    else setFileB(updated)
+  }
 
   const unitOf = (side: 'A' | 'B', col: string): UnitDef | null => {
-    const file = side === 'A' ? fileA : fileB
-    if (!file) return null
-    const samples = file.rows.slice(0, 30).map((r) => r[col])
+    const active = side === 'A' ? activeA : activeB
+    if (!active) return null
+    const samples = active.rows.slice(0, 30).map((r) => r[col])
     return detectUnit(col, samples)?.unit ?? null
   }
 
@@ -401,6 +676,7 @@ export default function DeltaAnalystPage() {
     setCustomStrategy(src?.strategy ?? 'exact')
     setCustomBase(src?.baseCols.length ? [...src.baseCols] : [''])
     setCustomCompare(src?.compareCols.length ? [...src.compareCols] : [''])
+    setMethodName('')
     setCustomOpen(true)
   }
 
@@ -412,8 +688,8 @@ export default function DeltaAnalystPage() {
     if ((customStrategy === 'fuzzy' || customStrategy === 'numeric' || customStrategy === 'exact') && (b.length !== 1 || c.length !== 1)) {
       if (b.length === 0 || c.length === 0) return null
     }
-    return customCandidate(fileA.rows, fileB.rows, customStrategy, b, c)
-  }, [fileA, fileB, customOpen, customStrategy, customBase, customCompare])
+    return customCandidate(activeA?.rows ?? [], activeB?.rows ?? [], customStrategy, b, c, keyMode)
+  }, [activeA, activeB, fileA, fileB, customOpen, customStrategy, customBase, customCompare, keyMode])
 
   const applyCustom = (persist: boolean) => {
     if (!fileA || !fileB) return
@@ -427,7 +703,7 @@ export default function DeltaAnalystPage() {
       toast.error('Name this method to save it')
       return
     }
-    const live = customCandidate(fileA.rows, fileB.rows, customStrategy, b, c)
+    const live = customCandidate(activeA?.rows ?? [], activeB?.rows ?? [], customStrategy, b, c, keyMode)
     skipSuggest.current = persist && pairs.length > 0
     setCustomCand(live)
     setChosenId(live.id)
@@ -446,6 +722,8 @@ export default function DeltaAnalystPage() {
         })),
         numericTolerance: numTol,
         dateToleranceDays: dateTol,
+        keyMode,
+        cadence,
       }))
       toast.success('Method saved', 'It will be available the next time you open Delta Analyst')
     } else {
@@ -455,17 +733,17 @@ export default function DeltaAnalystPage() {
 
   const applySaved = (m: SavedDeltaMethod) => {
     if (!fileA || !fileB) return
-    const gaps = methodGaps(m, fileA.columns, fileB.columns)
+    const gaps = methodGaps(m, colsA, colsB)
     if (gaps.length > 0) {
       toast.error('This method does not fit these files', `Missing ${gaps.join(', ')}`)
       return
     }
-    const live = customCandidate(fileA.rows, fileB.rows, m.strategy, m.baseCols, m.compareCols)
+    const live = customCandidate(activeA?.rows ?? [], activeB?.rows ?? [], m.strategy, m.baseCols, m.compareCols, m.keyMode ?? 'smart')
     skipSuggest.current = true
     setCustomCand(live)
     setChosenId(live.id)
     const restored = m.pairs
-      .filter((p) => fileA.columns.includes(p.baseCol) && fileB.columns.includes(p.compareCol))
+      .filter((p) => colsA.includes(p.baseCol) && colsB.includes(p.compareCol))
       .map((p) => ({ baseCol: p.baseCol, compareCol: p.compareCol, confidence: 'manual' as const }))
     if (restored.length > 0) setPairs(restored)
     const units: Record<string, string> = {}
@@ -473,6 +751,8 @@ export default function DeltaAnalystPage() {
     setUnitCfg(units)
     setNumTol(m.numericTolerance)
     setDateTol(m.dateToleranceDays)
+    setKeyMode(m.keyMode ?? 'smart')
+    setCadence(m.cadence ?? 'one-off')
     setShowMethods(false)
     toast.success(`Using “${m.name}”`)
   }
@@ -493,6 +773,8 @@ export default function DeltaAnalystPage() {
       })),
       numericTolerance: numTol,
       dateToleranceDays: dateTol,
+      keyMode,
+      cadence,
     }))
     toast.success('Method saved')
   }
@@ -516,9 +798,6 @@ export default function DeltaAnalystPage() {
     } catch {
       setVendors([])
     }
-    apiGet<{ serviceConfigured: boolean }>('/api/followups/status')
-      .then((s) => setServiceConfigured(Boolean(s.serviceConfigured)))
-      .catch(() => setServiceConfigured(false))
   }
 
   const discrepancyList = useMemo(() => {
@@ -566,23 +845,8 @@ export default function DeltaAnalystPage() {
     }
     setSending(true)
     try {
-      if (delivery === 'outlook') {
-        await dispatchDrafts([discrepancyDraft])
-        toast.success('Outlook opened', 'Draft ready to send')
-        setSendOpen(false)
-        return
-      }
-      if (!comparisonId) {
-        toast.error('Save the comparison before service send')
-        return
-      }
-      await apiPost(`/api/compare/${comparisonId}/send-discrepancy`, {
-        vendorId,
-        notes,
-        subjectOverride: discrepancyDraft.subject,
-        bodyOverride: discrepancyDraft.body,
-      })
-      toast.success('Report emailed')
+      await dispatchDrafts([discrepancyDraft])
+      toast.success('Outlook opened', 'Draft ready to send')
       setSendOpen(false)
     } catch (e) {
       toast.error('Email failed', (e as Error).message)
@@ -591,7 +855,7 @@ export default function DeltaAnalystPage() {
     }
   }
 
-  const visibleRows = useMemo(() => {
+  const visibleRows = (() => {
     if (!outcome) return []
     let rows = outcome.rows
     if (view === 'deltas') rows = rows.filter((r) => r.status === 'mismatch')
@@ -608,41 +872,7 @@ export default function DeltaAnalystPage() {
       })
     }
     return rows
-  }, [outcome, view, query])
-
-  const exportVisible = async () => {
-    if (!outcome) return
-    try {
-      await downloadTableWorkbook({
-        filename: 'delta-report.xlsx',
-        title: 'Delta analyst',
-        subtitle: 'Visible comparison rows',
-        grandTotal: false,
-        groupBy: 'Result',
-        filters: [{ label: 'Rows', value: String(visibleRows.length) }],
-        columns: [
-          { key: 'Key', header: 'Key', width: 28 },
-          { key: 'Result', header: 'Result', width: 18 },
-          { key: 'Column', header: 'Column', width: 18 },
-          { key: 'File A', header: 'File A', width: 28 },
-          { key: 'File B', header: 'File B', width: 28 },
-        ],
-        rows: visibleRows.flatMap((r) =>
-          r.cells.length === 0
-            ? [{ Key: r.key, Result: statusLabel(r.status), Column: '', 'File A': '', 'File B': '' }]
-            : r.cells.map((c) => ({
-                Key: r.key,
-                Result: statusLabel(r.status),
-                Column: c.column,
-                'File A': c.baseValue,
-                'File B': c.compareValue,
-              })),
-        ),
-      })
-    } catch {
-      // keep the compare view usable if workbook generation fails
-    }
-  }
+  })()
 
   const bothLoaded = fileA !== null && fileB !== null
   const needsCols = customStrategy === 'composite' || customStrategy === 'exact' || customStrategy === 'fuzzy' || customStrategy === 'numeric'
@@ -652,7 +882,7 @@ export default function DeltaAnalystPage() {
     <div className="space-y-4">
       <PageHeader
         title="Delta Analyst"
-        description="Load two files, then read the numbers. Click a count to filter the table."
+        description="Compare CSV, XLSX or PDF tables with smart mapping, PDF previews, linked data, quality checks and a full audit export."
         actions={
           <>
             {bothLoaded && (
@@ -666,6 +896,11 @@ export default function DeltaAnalystPage() {
               </Button>
             )}
             {outcome && (
+              <Button variant="ghost" size="sm" onClick={() => setExportOpen(true)}>
+                <Download size={15} /> Export
+              </Button>
+            )}
+            {outcome && (
               <Button variant="primary" size="sm" onClick={openSend}>
                 <Send size={15} /> Email report
               </Button>
@@ -676,13 +911,33 @@ export default function DeltaAnalystPage() {
 
       {isDemoMode() && (
         <div role="status" className="flex items-center gap-2 rounded-xl border border-[rgba(245,158,11,0.4)] bg-[rgba(245,158,11,0.08)] px-4 py-2.5 text-xs font-semibold text-[var(--warn)]">
-          <Info size={14} aria-hidden /> Demo session: files stay in this browser ({formatHint()}). Saved methods stay on this device.
+          <Info size={14} aria-hidden /> Session memory only: files and saved methods are cleared on sign-out and are never written to the database.
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <FileSlot side="A" file={fileA} busy={busy === 'A'} onFiles={(f) => takeFiles('A', f)} onEject={() => setFileA(null)} onSelectGroup={(n) => selectGroup('A', n)} />
-        <FileSlot side="B" file={fileB} busy={busy === 'B'} onFiles={(f) => takeFiles('B', f)} onEject={() => setFileB(null)} onSelectGroup={(n) => selectGroup('B', n)} />
+        <FileSlot
+          side="A"
+          file={fileA}
+          busy={busy === 'A'}
+          onFiles={(f) => takeFiles('A', f)}
+          onEject={() => setFileA(null)}
+          onSelectGroup={(n) => selectGroup('A', n)}
+          onInspect={() => openInspect('A')}
+          onLink={() => startLink('A')}
+          onRemoveLink={(id) => removeLink('A', id)}
+        />
+        <FileSlot
+          side="B"
+          file={fileB}
+          busy={busy === 'B'}
+          onFiles={(f) => takeFiles('B', f)}
+          onEject={() => setFileB(null)}
+          onSelectGroup={(n) => selectGroup('B', n)}
+          onInspect={() => openInspect('B')}
+          onLink={() => startLink('B')}
+          onRemoveLink={(id) => removeLink('B', id)}
+        />
       </div>
 
       {bothLoaded && analysis && candidate && (
@@ -701,6 +956,42 @@ export default function DeltaAnalystPage() {
                   Show all {outcome.summary.totalRows} rows
                 </button>
               </div>
+            </GlassCard>
+          )}
+
+          {quality && (
+            <GlassCard className="p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="grid h-9 w-9 place-items-center rounded-lg bg-[rgba(14,116,144,0.12)] text-[var(--accent)]"><ShieldCheck size={18} /></span>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[var(--text-muted)]">Data quality</div>
+                    <div className="text-sm font-bold">{quality.score}/100 · grade {quality.grade}</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                  <span className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-2 py-1">{quality.stats.baseRows} A rows</span>
+                  <span className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-2 py-1">{quality.stats.compareRows} B rows</span>
+                  <span className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-2 py-1">{quality.checks.filter((check) => check.status === 'pass').length}/{quality.checks.length} checks pass</span>
+                </div>
+              </div>
+              <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--border)]" role="img" aria-label={`Quality score ${quality.score} out of 100`}>
+                <div className="h-full rounded-full transition-all" style={{ width: `${quality.score}%`, background: quality.score >= 85 ? 'var(--accent-3)' : quality.score >= 65 ? 'var(--warn)' : 'var(--danger)' }} />
+              </div>
+              <details className="mt-3">
+                <summary className="cursor-pointer text-xs font-semibold text-[var(--accent)]">Show {quality.checks.length} accuracy checks</summary>
+                <ul className="mt-2 grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                  {quality.checks.map((check) => (
+                    <li key={check.id} className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2">
+                      <span className={`mt-0.5 inline-block h-2 w-2 shrink-0 rounded-full ${check.status === 'pass' ? 'bg-[var(--accent-3)]' : check.status === 'warn' ? 'bg-[var(--warn)]' : 'bg-[var(--danger)]'}`} aria-hidden />
+                      <span className="min-w-0 text-xs">
+                        <span className="font-bold">{check.label}</span>
+                        <span className="ml-1 text-[var(--text-muted)]">{check.detail}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             </GlassCard>
           )}
 
@@ -729,6 +1020,21 @@ export default function DeltaAnalystPage() {
               <Button variant="ghost" size="sm" onClick={() => setShowColumns((v) => !v)} aria-expanded={showColumns}>
                 <Columns3 size={14} /> Columns ({pairs.length})
               </Button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-[var(--border)] pt-3">
+              <Field label="Key normalisation" hint="Smart ignores case, spaces and punctuation">
+                <Select className="input" value={keyMode} onChange={(e) => setKeyMode(e.target.value as KeyMode)}>
+                  <option value="smart">Smart (INV-001 = INV 001)</option>
+                  <option value="strict">Strict text</option>
+                </Select>
+              </Field>
+              <Field label="Review cadence">
+                <Select className="input" value={cadence} onChange={(e) => setCadence(e.target.value as Cadence)}>
+                  {CADENCES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </Select>
+              </Field>
+              <p className="mb-2 max-w-md text-[11px] text-[var(--text-muted)]"><Clock3 size={11} className="mr-1 inline" /> Cadence is recorded in saved methods and the export pack so recurring reviews stay systematic.</p>
             </div>
 
             {showMethods && (
@@ -806,7 +1112,7 @@ export default function DeltaAnalystPage() {
                     Column in A
                     <Select className="input mt-1" value={addA} onChange={(e) => setAddA(e.target.value)}>
                       <option value="">Select…</option>
-                      {fileA.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                      {colsA.map((c) => <option key={c} value={c}>{c}</option>)}
                     </Select>
                   </label>
                   <ArrowRight size={14} className="mb-3 text-[var(--text-muted)]" aria-hidden />
@@ -814,7 +1120,7 @@ export default function DeltaAnalystPage() {
                     Column in B
                     <Select className="input mt-1" value={addB} onChange={(e) => setAddB(e.target.value)}>
                       <option value="">Select…</option>
-                      {fileB.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                      {colsB.map((c) => <option key={c} value={c}>{c}</option>)}
                     </Select>
                   </label>
                   <Button variant="ghost" size="sm" onClick={addPair} disabled={!addA || !addB}>
@@ -841,7 +1147,7 @@ export default function DeltaAnalystPage() {
                 <div className="text-xs text-[var(--text-muted)] tabular-nums">
                   {visibleRows.length} row{visibleRows.length === 1 ? '' : 's'}
                 </div>
-                <Button variant="ghost" size="sm" onClick={() => { void exportVisible() }}>Export Excel</Button>
+                <Button variant="ghost" size="sm" onClick={() => setExportOpen(true)}><Download size={13} /> Export pack</Button>
               </div>
               <ResultTable
                 rows={visibleRows}
@@ -906,8 +1212,8 @@ export default function DeltaAnalystPage() {
           </fieldset>
           {needsCols && fileA && fileB && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <KeyPicker label="Key on file A" columns={fileA.columns} values={customBase} multi={multiKey} onChange={setCustomBase} />
-              <KeyPicker label="Key on file B" columns={fileB.columns} values={customCompare} multi={multiKey} onChange={setCustomCompare} />
+              <KeyPicker label="Key on file A" columns={colsA} values={customBase} multi={multiKey} onChange={setCustomBase} />
+              <KeyPicker label="Key on file B" columns={colsB} values={customCompare} multi={multiKey} onChange={setCustomCompare} />
             </div>
           )}
           {liveCustom && (
@@ -928,32 +1234,12 @@ export default function DeltaAnalystPage() {
             <Button variant="ghost" onClick={() => setSendOpen(false)} disabled={sending}>Cancel</Button>
             <Button variant="success" onClick={sendDiscrepancy} disabled={sending || !discrepancyDraft}>
               <Send size={15} />
-              {sending ? 'Sending…' : delivery === 'outlook' ? 'Open Outlook' : 'Send email'}
+              {sending ? 'Opening…' : 'Open Outlook'}
             </Button>
           </>
         }
       >
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-1.5">
-            <button type="button" className={`chip ${delivery === 'outlook' ? 'active' : ''}`} onClick={() => setDelivery('outlook')}>
-              Outlook
-            </button>
-            <button
-              type="button"
-              className={`chip ${delivery === 'service' ? 'active' : ''}`}
-              onClick={() => setDelivery('service')}
-              disabled={!serviceConfigured || !comparisonId}
-              title={
-                !serviceConfigured
-                  ? 'Mail service is not configured'
-                  : !comparisonId
-                    ? 'Comparison is not saved for service send'
-                    : 'Send via configured mail service'
-              }
-            >
-              Service send
-            </button>
-          </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Template">
               <Select className="input" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
@@ -975,7 +1261,7 @@ export default function DeltaAnalystPage() {
           <Field label="Additional notes">
             <textarea className="input min-h-24" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional context for the recipient…" />
           </Field>
-          {oversizedDraft && delivery === 'outlook' && (
+          {oversizedDraft && (
             <p className="rounded-lg border border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.08)] px-3 py-2 text-xs text-[var(--warn)]">
               This mailto link is long. Trim notes if Outlook does not open.
             </p>
@@ -987,6 +1273,88 @@ export default function DeltaAnalystPage() {
             </div>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        open={inspectSide !== null}
+        onClose={() => setInspectSide(null)}
+        title={`Inspect ${inspectSide === 'A' ? fileA?.fileName ?? 'file A' : fileB?.fileName ?? 'file B'}`}
+        maxWidth="64rem"
+        footer={<Button variant="ghost" onClick={() => setInspectSide(null)}>Close</Button>}
+      >
+        {inspectFile ? (
+          <InspectPanel
+            file={inspectFile}
+            groupName={inspectGroup}
+            onGroup={setInspectGroup}
+            onUse={(name) => {
+              selectGroup(inspectSide!, name)
+              setInspectSide(null)
+            }}
+          />
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={linkSide !== null}
+        onClose={() => setLinkSide(null)}
+        title={`Link data into file ${linkSide ?? ''}`}
+        maxWidth="56rem"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setLinkSide(null)}>Cancel</Button>
+            <Button variant="primary" onClick={addLink} disabled={!linkParsed || !linkBaseKey || !linkKey || linkColumns.length === 0}>
+              <Link2 size={14} /> Add linked data
+            </Button>
+          </>
+        }
+      >
+        <LinkPanel
+          side={linkSide ?? 'A'}
+          baseColumns={(linkSide === 'A' ? colsA : colsB)}
+          parsed={linkParsed}
+          groupName={linkGroup}
+          onGroup={(name) => {
+            setLinkGroup(name)
+            const group = linkParsed?.groups.find((item) => item.name === name)
+            setLinkKey(group?.columns[0] ?? '')
+            setLinkColumns((group?.columns ?? []).slice(1, 7))
+          }}
+          baseKey={linkBaseKey}
+          onBaseKey={setLinkBaseKey}
+          linkKey={linkKey}
+          onLinkKey={setLinkKey}
+          columns={linkColumns}
+          onColumns={setLinkColumns}
+          label={linkLabel}
+          onLabel={setLinkLabel}
+          busy={linkBusy}
+          onFile={(files) => { void chooseLinkFile(files) }}
+          preview={linkPreview}
+        />
+      </Modal>
+
+      <Modal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title="Export comparison pack"
+        maxWidth="46rem"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setExportOpen(false)} disabled={exporting}>Cancel</Button>
+            <Button variant="primary" onClick={() => { void runExport() }} disabled={exporting || !outcome || !quality}>
+              <Download size={14} /> {exporting ? 'Preparing…' : `Export ${exportOptions.format.toUpperCase()}`}
+            </Button>
+          </>
+        }
+      >
+        <ExportPanel
+          options={exportOptions}
+          onChange={setExportOptions}
+          rowCount={outcome?.rows.length ?? 0}
+          visibleCount={visibleRows.length}
+          quality={quality}
+        />
       </Modal>
     </div>
   )
@@ -1041,7 +1409,7 @@ function MethodCard({ cand, active, onPick }: { cand: KeyCandidate; active: bool
 }
 
 function FileSlot({
-  side, file, busy, onFiles, onEject, onSelectGroup,
+  side, file, busy, onFiles, onEject, onSelectGroup, onInspect, onLink, onRemoveLink,
 }: {
   side: 'A' | 'B'
   file: Slot | null
@@ -1049,6 +1417,9 @@ function FileSlot({
   onFiles: (files: FileList) => void
   onEject: () => void
   onSelectGroup: (name: string) => void
+  onInspect: () => void
+  onLink: () => void
+  onRemoveLink: (id: string) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
@@ -1087,12 +1458,45 @@ function FileSlot({
           )}
         </div>
         {file ? (
-          <div className="flex flex-wrap items-center gap-3 px-4 py-3 text-xs text-[var(--text-muted)]">
-            <FileSpreadsheet size={13} aria-hidden />
-            <span>{file.rows.length} rows · {file.columns.length} columns</span>
-            <Button variant="ghost" size="sm" onClick={() => inputRef.current?.click()} disabled={busy}>
-              {busy ? 'Reading…' : 'Replace'}
-            </Button>
+          <div className="space-y-2 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+              <FileSpreadsheet size={13} aria-hidden />
+              <span>{file.rows.length} rows · {file.columns.length} columns</span>
+              <span className="rounded-md bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--text-dim)]">{file.format}</span>
+              {file.document && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold">
+                  <FileText size={10} /> {file.document.pageCount} pages · {file.document.tableCount} tables
+                </span>
+              )}
+              <div className="ml-auto flex flex-wrap gap-1">
+                <Button variant="ghost" size="sm" onClick={onInspect}><Eye size={13} /> Inspect</Button>
+                <Button variant="ghost" size="sm" onClick={onLink}><Link2 size={13} /> Link</Button>
+                <Button variant="ghost" size="sm" onClick={() => inputRef.current?.click()} disabled={busy}>
+                  {busy ? 'Reading…' : 'Replace'}
+                </Button>
+              </div>
+            </div>
+            {file.document?.fields.length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {file.document.fields.slice(0, 4).map((field) => (
+                  <span key={`${field.label}:${field.value}`} className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[10px]">
+                    <b className="text-[var(--text-dim)]">{field.label}</b> {field.value}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {(file.links ?? []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {(file.links ?? []).map((link) => (
+                  <span key={link.id} className="inline-flex items-center gap-1 rounded-md border border-[rgba(14,116,144,0.35)] bg-[rgba(14,116,144,0.08)] px-2 py-1 text-[10px] font-semibold text-[var(--accent)]">
+                    <Link2 size={10} /> {link.label} · {link.columns.length} cols · {link.matched} matched
+                    <button type="button" className="rounded p-0.5 hover:bg-[var(--surface-hover)]" onClick={() => onRemoveLink(link.id)} aria-label={`Remove linked data ${link.label}`}>
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <button
@@ -1123,7 +1527,7 @@ function FileSlot({
                     type="button"
                     disabled={empty}
                     aria-pressed={on}
-                    title={g.warnings?.join(' ') || `${g.rowCount} rows`}
+                    title={[g.source ? SOURCE_LABEL[g.source] ?? g.source : '', typeof g.confidence === 'number' ? `${Math.round(g.confidence * 100)}% confidence` : '', ...(g.warnings ?? []), `${g.rowCount} rows`].filter(Boolean).join(' · ')}
                     onClick={() => onSelectGroup(g.name)}
                     className={`rounded-lg border px-2.5 py-1 text-left text-[11px] font-semibold transition ${
                       empty
@@ -1135,6 +1539,9 @@ function FileSlot({
                   >
                     {g.name}
                     <span className="ml-1 font-normal text-[var(--text-muted)]">{empty ? 'empty' : `${g.rowCount}`}</span>
+                    {typeof g.confidence === 'number' && !empty && (
+                      <span className={`ml-1 text-[9px] ${g.confidence < 0.6 ? 'text-[var(--warn)]' : 'text-[var(--accent-3)]'}`}>{Math.round(g.confidence * 100)}%</span>
+                    )}
                   </button>
                 )
               })}
@@ -1287,6 +1694,18 @@ function ResultTable({
                           <span className="mr-1 text-[10px] font-bold text-[var(--accent-2)]">B</span>
                           <span className={diff ? 'font-semibold text-[var(--danger)]' : ''}>{b || '—'}</span>
                         </span>
+                        {diff && cell?.type === 'number' && cell.delta !== null && cell.delta !== undefined && (
+                          <span className="text-[10px] font-bold tabular-nums text-[var(--danger)]">
+                            Δ {cell.delta > 0 ? '+' : ''}{Math.round(cell.delta * 100) / 100}
+                            {cell.deltaPct !== null && cell.deltaPct !== undefined ? ` (${cell.deltaPct > 0 ? '+' : ''}${Math.round(cell.deltaPct * 100) / 100}%)` : ''}
+                          </span>
+                        )}
+                        {diff && cell?.type === 'date' && cell.deltaDays !== null && cell.deltaDays !== undefined && (
+                          <span className="text-[10px] font-bold tabular-nums text-[var(--danger)]">
+                            Δ {cell.deltaDays > 0 ? '+' : ''}{Math.round(cell.deltaDays * 10) / 10} days
+                          </span>
+                        )}
+                        {cell?.unitNote && <span className="text-[9px] text-[var(--text-muted)]">{cell.unitNote}</span>}
                       </div>
                     </td>
                   )

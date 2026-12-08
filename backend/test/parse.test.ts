@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import * as xlsx from 'xlsx'
+import ExcelJS from 'exceljs'
 import { parseCsv } from '../src/services/parseCsv.js'
 import { parseExcel, parseExcelGroups } from '../src/services/parseExcel.js'
-import { parsePdf, parsePdfGroups } from '../src/services/parsePdf.js'
+import { extractPdfFields, parsePdf, parsePdfBundle, parsePdfGroups } from '../src/services/parsePdf.js'
 import { parseFile } from '../src/services/parse.js'
 import {
   detectHeaderRowIndex,
@@ -30,23 +30,29 @@ test('parseCsv skips empty lines', () => {
   assert.equal(rows.length, 2)
 })
 
-test('parseExcel parses first worksheet', () => {
-  const ws = xlsx.utils.json_to_sheet([{ name: 'ABC', amount: 100 }])
-  const wb = xlsx.utils.book_new()
-  xlsx.utils.book_append_sheet(wb, ws, 'Sheet1')
-  const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer
-  const rows = parseExcel(buf)
+async function workbookBuffer(sheets: Array<{ name: string; rows: unknown[][] }>): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook()
+  for (const sheet of sheets) {
+    const ws = wb.addWorksheet(sheet.name)
+    for (const row of sheet.rows) ws.addRow(row)
+  }
+  return Buffer.from(await wb.xlsx.writeBuffer())
+}
+
+test('parseExcel parses first worksheet', async () => {
+  const buf = await workbookBuffer([{ name: 'Sheet1', rows: [['name', 'amount'], ['ABC', 100]] }])
+  const rows = await parseExcel(buf)
   assert.equal(rows.length, 1)
   assert.equal(rows[0]!.name, 'ABC')
 })
 
-test('parseExcelGroups keeps every sheet so the user can pick one', () => {
-  const wb = xlsx.utils.book_new()
-  xlsx.utils.book_append_sheet(wb, xlsx.utils.json_to_sheet([{ a: 1 }]), 'Alpha')
-  xlsx.utils.book_append_sheet(wb, xlsx.utils.aoa_to_sheet([[], []]), 'Empty')
-  xlsx.utils.book_append_sheet(wb, xlsx.utils.json_to_sheet([{ b: 2 }, { b: 3 }]), 'Beta')
-  const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer
-  const groups = parseExcelGroups(buf)
+test('parseExcelGroups keeps every sheet so the user can pick one', async () => {
+  const buf = await workbookBuffer([
+    { name: 'Alpha', rows: [['a'], [1]] },
+    { name: 'Empty', rows: [] },
+    { name: 'Beta', rows: [['b'], [2], [3]] },
+  ])
+  const groups = await parseExcelGroups(buf)
   assert.equal(groups.length, 3)
   assert.equal(groups[0]!.name, 'Alpha')
   assert.equal(groups[1]!.name, 'Empty')
@@ -55,17 +61,19 @@ test('parseExcelGroups keeps every sheet so the user can pick one', () => {
   assert.equal(groups[2]!.rows.length, 2)
 })
 
-test('parseExcel finds a header row below a title banner', () => {
-  const ws = xlsx.utils.aoa_to_sheet([
-    ['Monthly statement', '', ''],
-    ['Invoice No', 'Amount', 'Date'],
-    ['INV-1', '100', '2026-01-01'],
-    ['INV-2', '200', '2026-01-02'],
+test('parseExcel finds a header row below a title banner', async () => {
+  const buf = await workbookBuffer([
+    {
+      name: 'Sheet1',
+      rows: [
+        ['Monthly statement', '', ''],
+        ['Invoice No', 'Amount', 'Date'],
+        ['INV-1', '100', '2026-01-01'],
+        ['INV-2', '200', '2026-01-02'],
+      ],
+    },
   ])
-  const wb = xlsx.utils.book_new()
-  xlsx.utils.book_append_sheet(wb, ws, 'Sheet1')
-  const buf = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer
-  const rows = parseExcel(buf)
+  const rows = await parseExcel(buf)
   assert.equal(rows.length, 2)
   assert.equal(rows[0]!['Invoice No'], 'INV-1')
   assert.equal(rows[1]!.Amount, '200')
@@ -178,4 +186,58 @@ test('parseFile dispatches by extension', async () => {
   assert.equal(csv.format, 'csv')
   const bad = parseFile({ buffer: Buffer.from('x'), originalname: 'x.txt' })
   await assert.rejects(bad, /Unsupported/)
+})
+
+
+test('extractPdfFields reads labelled invoice information without inventing values', () => {
+  const fields = extractPdfFields(`
+    Tax Invoice
+    Invoice No: INV-2026-0042
+    Invoice Date: 2026-02-14
+    Contract No: SM-09-26
+    Vendor: M/s Delta Marine Services
+    Grand Total: 1,245,600.00
+  `)
+  const byLabel = new Map(fields.map((field) => [field.label, field.value]))
+  assert.equal(byLabel.get('Invoice no'), 'INV-2026-0042')
+  assert.equal(byLabel.get('Invoice date'), '2026-02-14')
+  assert.equal(byLabel.get('Contract / PO'), 'SM-09-26')
+  assert.equal(byLabel.get('Vendor / surveyor'), 'M/s Delta Marine Services')
+  assert.equal(byLabel.get('Amount'), '1,245,600.00')
+})
+
+test('extractPdfFields ignores page titles and table headers', () => {
+  const fields = extractPdfFields(`
+    Tax Invoice - Page 1
+    Invoice No Amount Date
+    INV-001 1000 2026-01-01
+  `)
+  assert.equal(fields.length, 0)
+})
+
+test('parsePdfBundle exposes extraction method, confidence and document insights', async () => {
+  const buf = Buffer.from(
+    `%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>endobj
+4 0 obj<</Length 260>>stream
+BT /F1 12 Tf 72 720 Td (Invoice No: INV-100) Tj
+0 -20 Td (invoice    amount    date) Tj
+0 -20 Td (INV-001    1000      2026-01-01) Tj
+0 -20 Td (INV-002    2000      2026-01-02) Tj
+ET
+endstream
+endobj
+trailer<</Root 1 0 R>>
+%%EOF
+`.trim(),
+  )
+  const bundle = await parsePdfBundle(buf)
+  assert.equal(bundle.document.pageCount, 1)
+  assert.ok(bundle.document.textLength > 0)
+  assert.ok(bundle.document.fields.some((field) => field.label === 'Invoice no'))
+  assert.ok(bundle.groups.length >= 1)
+  assert.ok(typeof bundle.groups[0]!.confidence === 'number')
+  assert.ok(bundle.groups[0]!.source === 'table' || bundle.groups[0]!.source === 'text' || bundle.groups[0]!.source === 'lines')
 })

@@ -191,7 +191,7 @@ export function aggregateSeries(
   return head
 }
 
-const PREFERRED_CATEGORY = /^(vendor|status|cost_element|contract_no|t1|t2)$/i
+const PREFERRED_CATEGORY = /^(vendor|status|cost_element|contract_no|t1|t2|product)$/i
 
 export function suggestCharts(profile: FileProfile, columns: string[]): Omit<PowerChart, 'id'>[] {
   const textCols = profile.columns.filter((c) => c.kind === 'text' && columns.includes(c.name))
@@ -304,12 +304,12 @@ export function pickBestGroup(groups: PowerGroup[]): PowerGroup | null {
   return usable.reduce((a, b) => (scoreGroup(b) > scoreGroup(a) ? b : a))
 }
 
-export function formatHint(demo: boolean): string {
-  return demo ? 'CSV, XLSX, XLS, TXT, TSV or JSON' : 'CSV, XLSX, XLS, TXT, TSV, JSON or PDF'
+export function formatHint(_demo: boolean): string {
+  return 'CSV, XLSX, TXT, TSV, JSON or PDF'
 }
 
-export function acceptList(demo: boolean): string {
-  return demo ? '.csv,.xlsx,.xls,.txt,.tsv,.json' : '.csv,.xlsx,.xls,.txt,.tsv,.json,.pdf'
+export function acceptList(_demo: boolean): string {
+  return '.csv,.xlsx,.txt,.tsv,.json,.pdf'
 }
 
 export function parseTsvGroups(text: string, name: string): PowerGroup[] {
@@ -348,6 +348,7 @@ function flattenInvoice(inv: Record<string, unknown>): Record<string, unknown> {
     t1: asText(inv.t1),
     t2: asText(inv.t2),
     t3: asText(inv.t3),
+    product: asText(inv.product),
     location: asText(inv.location),
     cost_element: asText(inv.cost_element),
     amount: inv.amount ?? '',
@@ -375,7 +376,7 @@ function flattenContract(c: Record<string, unknown>): Record<string, unknown> {
 
 export const OFFICIAL_INVOICE_COLUMNS = [
   'serial_no', 'invoice_no', 'invoice_date', 'processing_date', 'vendor', 'contract_no',
-  't1', 't2', 't3', 'location', 'cost_element', 'amount', 'approved_amount', 'status',
+  't1', 't2', 't3', 'product', 'location', 'cost_element', 'amount', 'approved_amount', 'status',
   'service_from', 'service_to', 'remarks',
 ]
 

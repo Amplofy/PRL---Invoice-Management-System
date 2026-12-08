@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ComponentType } from 'react'
+import { CURRENT_YEAR } from '../lib/format'
 import { useNavigate } from 'react-router-dom'
 import {
   LogIn,
@@ -15,12 +16,13 @@ import {
   Workflow,
   Crosshair,
 } from 'lucide-react'
-import { supabase, isDemoMode, enterDemo } from '../lib/supabase'
+import { supabase, isDemoMode, enterDemo, exitDemo } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { apiPost, ApiError } from '../lib/api'
 import { useToast } from '../components/ui/Toast'
 import BrandLogo from '../components/BrandLogo'
 import PRLFlame from '../components/ui/PRLFlame'
+import { assetUrl } from '../lib/assets'
 
 const CAPABILITIES: Array<{ icon: ComponentType<{ size?: number }>; title: string; text: string }> = [
   {
@@ -122,6 +124,7 @@ function AuthPanel() {
       toast.success('Demo session started', 'Simulated data plus a local Delta Analyst — your files stay in this browser')
       navigate('/control-tower', { replace: true })
     } catch (err) {
+      exitDemo()
       toast.error('Demo failed', (err as Error).message)
     } finally {
       setDemoBusy(false)
@@ -250,20 +253,30 @@ function AuthPanel() {
 }
 
 export default function LoginPage() {
+  const [photoFailed, setPhotoFailed] = useState(false)
+  const photoSrc = assetUrl('/brand/prl-refinery.jpg')
+
   return (
-    <div className="relative z-10 flex min-h-dvh">
+    <div className="login-shell relative z-10 flex min-h-dvh">
       {/* Brand panel — facility photo as the full background under a PRL-blue scrim */}
       <aside className="relative hidden w-[44%] flex-col overflow-hidden lg:flex">
-        <img
-          src="/brand/prl-refinery.jpg"
-          alt="Pakistan Refinery Ltd facility"
-          className="absolute inset-0 h-full w-full object-cover"
-        />
+        {photoFailed ? (
+          <div className="absolute inset-0 flex items-center justify-center bg-[linear-gradient(145deg,#101a42,#203070_55%,#0b3d2a)]">
+            <PRLFlame size={128} className="opacity-80" />
+          </div>
+        ) : (
+          <img
+            src={photoSrc}
+            alt="Pakistan Refinery Ltd facility"
+            className="absolute inset-0 h-full w-full object-cover"
+            onError={() => setPhotoFailed(true)}
+          />
+        )}
         <div
           className="absolute inset-0"
           style={{
             background:
-              'linear-gradient(170deg, rgba(30,32,90,0.86) 0%, rgba(38,40,105,0.74) 48%, rgba(22,23,70,0.9) 100%)',
+              'linear-gradient(165deg, rgba(11,20,52,0.93) 0%, rgba(22,35,84,0.84) 48%, rgba(7,24,17,0.94) 100%)',
           }}
         />
 
@@ -274,7 +287,7 @@ export default function LoginPage() {
                 Run refinery operations with{' '}
                 <span
                   style={{
-                    background: 'linear-gradient(120deg, #ffffff, #c7d2fe 60%, #a5b4fc)',
+                    background: 'linear-gradient(120deg, #ffffff, #c7d6ff 60%, #9ee6bd)',
                     WebkitBackgroundClip: 'text',
                     backgroundClip: 'text',
                     WebkitTextFillColor: 'transparent',
@@ -293,7 +306,7 @@ export default function LoginPage() {
                   <div key={title} className="flex items-start gap-3">
                     <span
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white"
-                      style={{ background: 'linear-gradient(135deg, rgba(99,102,241,0.85), rgba(139,92,246,0.85))' }}
+                      style={{ background: 'linear-gradient(135deg, rgba(59,91,214,0.92), rgba(32,48,112,0.92))' }}
                     >
                       <Icon size={15} />
                     </span>
@@ -311,7 +324,7 @@ export default function LoginPage() {
             <span>
               Built by <span className="font-semibold text-white/80">Abdul Moiz</span>
             </span>
-            <span>© {new Date().getFullYear()} Pakistan Refinery Ltd</span>
+            <span>© {CURRENT_YEAR} Pakistan Refinery Ltd</span>
           </div>
         </div>
       </aside>

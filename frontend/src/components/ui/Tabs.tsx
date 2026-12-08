@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 interface Tab {
   id: string
@@ -26,9 +26,4 @@ export default function Tabs({ tabs, active, onChange, className = '' }: TabsPro
       ))}
     </div>
   )
-}
-
-export function useTab(initial: string): [string, (id: string) => void] {
-  const [active, setActive] = useState(initial)
-  return [active, setActive]
 }

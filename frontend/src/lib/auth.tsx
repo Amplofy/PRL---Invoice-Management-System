@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { supabase, isDemoMode, exitDemo } from './supabase'
 import { apiGet, ApiError } from './api'
 import { clearPowerGraphSession } from './powerGraphSession'
+import { clearDeltaMethods } from './deltaMethods'
+import { clearImportTemplates } from './importMapping'
 
 export interface AuthUser {
   id: string
@@ -99,7 +101,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     clearPowerGraphSession()
+    clearDeltaMethods()
+    clearImportTemplates()
+    window.dispatchEvent(new Event('prl:session-ended'))
     exitDemo()
+    try {
+      for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+        const key = sessionStorage.key(index)
+        if (key?.startsWith('prl-eoms-') && key !== 'prl-eoms-booted') sessionStorage.removeItem(key)
+      }
+      for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+        const key = localStorage.key(index)
+        if (key === 'prl-eoms-delta-methods' || key?.startsWith('prl-eoms-import-tpl-')) localStorage.removeItem(key)
+      }
+    } catch {
+      // storage can be unavailable; in-memory state is still cleared above
+    }
     await supabase?.auth.signOut()
     setUser(null)
     setDemo(false)
@@ -120,7 +137,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function isAdmin(role: string | null | undefined): boolean {
-  return role === 'admin' || role === 'superadmin'
+  return role === 'admin'
 }
 
 export function isFinanceOfficial(role: string | null | undefined): boolean {

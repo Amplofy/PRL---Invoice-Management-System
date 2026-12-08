@@ -1,6 +1,5 @@
-import type { MatchStrategy } from './deltaEngine'
+import type { KeyMode, MatchStrategy } from './deltaEngine'
 
-const KEY = 'prl-eoms-delta-methods'
 
 export interface SavedPair {
   baseCol: string
@@ -17,6 +16,8 @@ export interface SavedDeltaMethod {
   pairs: SavedPair[]
   numericTolerance: string
   dateToleranceDays: string
+  keyMode?: KeyMode
+  cadence?: 'one-off' | 'daily' | 'weekly' | 'monthly' | 'quarterly'
   createdAt: string
 }
 
@@ -25,19 +26,19 @@ function uid(): string {
   return `method-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+let methods: SavedDeltaMethod[] = []
+
+try {
+  localStorage.removeItem('prl-eoms-delta-methods')
+} catch {
+  // storage unavailable — nothing to purge
+}
+
 export function loadDeltaMethods(): SavedDeltaMethod[] {
-  try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as SavedDeltaMethod[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
+  return [...methods]
 }
 
 export function saveDeltaMethod(input: Omit<SavedDeltaMethod, 'id' | 'createdAt'> & { id?: string }): SavedDeltaMethod[] {
-  const list = loadDeltaMethods()
   const next: SavedDeltaMethod = {
     id: input.id ?? uid(),
     name: input.name.trim() || 'Untitled method',
@@ -47,26 +48,22 @@ export function saveDeltaMethod(input: Omit<SavedDeltaMethod, 'id' | 'createdAt'
     pairs: input.pairs,
     numericTolerance: input.numericTolerance,
     dateToleranceDays: input.dateToleranceDays,
+    keyMode: input.keyMode ?? 'smart',
+    cadence: input.cadence ?? 'one-off',
     createdAt: new Date().toISOString(),
   }
-  const without = list.filter((m) => m.id !== next.id && m.name.toLowerCase() !== next.name.toLowerCase())
-  const out = [next, ...without].slice(0, 40)
-  try {
-    localStorage.setItem(KEY, JSON.stringify(out))
-  } catch {
-    /* storage full or blocked */
-  }
-  return out
+  const without = methods.filter((m) => m.id !== next.id && m.name.toLowerCase() !== next.name.toLowerCase())
+  methods = [next, ...without].slice(0, 40)
+  return [...methods]
 }
 
 export function deleteDeltaMethod(id: string): SavedDeltaMethod[] {
-  const out = loadDeltaMethods().filter((m) => m.id !== id)
-  try {
-    localStorage.setItem(KEY, JSON.stringify(out))
-  } catch {
-    /* ignore */
-  }
-  return out
+  methods = methods.filter((m) => m.id !== id)
+  return [...methods]
+}
+
+export function clearDeltaMethods(): void {
+  methods = []
 }
 
 export function methodGaps(m: SavedDeltaMethod, colsA: string[], colsB: string[]): string[] {

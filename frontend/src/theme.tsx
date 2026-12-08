@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 
-export type ThemeId = 'default' | 'aurora' | 'sunset' | 'ocean' | 'matrix' | 'graphite' | 'prl'
+export type ThemeId = 'default' | 'midnight' | 'aurora' | 'sunset' | 'ocean' | 'matrix' | 'graphite' | 'prl'
 export type Mode = 'dark' | 'light'
 
 export interface ThemeState {
@@ -27,7 +27,7 @@ function readStorage<T extends string>(key: string, fallback: T): T {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<Mode>(() => readStorage<Mode>(MODE_KEY, 'light'))
-  const [theme, setThemeState] = useState<ThemeId>(() => readStorage<ThemeId>(THEME_KEY, 'default'))
+  const [theme, setThemeState] = useState<ThemeId>(() => readStorage<ThemeId>(THEME_KEY, 'prl'))
 
   useEffect(() => {
     const root = document.documentElement
@@ -60,12 +60,14 @@ export function useTheme(): ThemeState {
   return ctx
 }
 
-export const THEME_IDS: ThemeId[] = ['default', 'aurora', 'sunset', 'ocean', 'matrix', 'graphite', 'prl']
+export const THEME_IDS: ThemeId[] = ['prl', 'default', 'midnight', 'aurora', 'sunset', 'ocean', 'matrix', 'graphite']
 
 export function themeLabel(t: ThemeId): string {
   switch (t) {
     case 'default':
       return 'Nebula'
+    case 'midnight':
+      return 'Midnight'
     case 'aurora':
       return 'Aurora'
     case 'sunset':
@@ -90,10 +92,22 @@ export interface ThemeMeta {
 
 export const THEME_META: ThemeMeta[] = [
   {
+    id: 'prl',
+    label: 'PRL',
+    swatch: 'linear-gradient(135deg, #203070, #c62a2a)',
+    tagline: 'Pakistan Refinery · corporate pride',
+  },
+  {
     id: 'default',
     label: 'Nebula',
     swatch: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
     tagline: 'Violet drift · corporate calm',
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight',
+    swatch: 'linear-gradient(135deg, #22d3ee, #8b5cf6 55%, #34d399)',
+    tagline: 'Deep space · electric data',
   },
   {
     id: 'aurora',
@@ -124,11 +138,5 @@ export const THEME_META: ThemeMeta[] = [
     label: 'Graphite',
     swatch: 'linear-gradient(135deg, #f4f4f5, #a1a1aa)',
     tagline: 'Monochrome · quiet luxury',
-  },
-  {
-    id: 'prl',
-    label: 'PRL',
-    swatch: 'linear-gradient(135deg, #203070, #c62a2a)',
-    tagline: 'Pakistan Refinery · corporate pride',
   },
 ]

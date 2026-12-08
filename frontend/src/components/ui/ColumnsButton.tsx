@@ -13,6 +13,7 @@ interface ColumnsButtonProps {
   onToggle: (key: string) => void
   onReset: () => void
   hiddenCount: number
+  autoHiddenCount?: number
 }
 
 /**
@@ -20,10 +21,11 @@ interface ColumnsButtonProps {
  * Portaled to document.body with fixed positioning so it escapes the
  * stacking contexts created by glass (backdrop-filter) containers.
  */
-export default function ColumnsButton({ columns, isVisible, onToggle, onReset, hiddenCount }: ColumnsButtonProps) {
+export default function ColumnsButton({ columns, isVisible, onToggle, onReset, hiddenCount, autoHiddenCount = 0 }: ColumnsButtonProps) {
   const [open, setOpen] = useState(false)
   const [rect, setRect] = useState<DOMRect | null>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
+  const hiddenTotal = hiddenCount + autoHiddenCount
 
   const openPanel = () => {
     setRect(btnRef.current?.getBoundingClientRect() ?? null)
@@ -41,12 +43,12 @@ export default function ColumnsButton({ columns, isVisible, onToggle, onReset, h
       >
         <Columns3 size={15} />
         <span className="hidden sm:inline">Columns</span>
-        {hiddenCount > 0 && (
+        {hiddenTotal > 0 && (
           <span
             className="flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.58rem] font-bold text-white"
             style={{ background: 'var(--gradient-primary)' }}
           >
-            {hiddenCount}
+            {hiddenTotal}
           </span>
         )}
       </button>
@@ -99,6 +101,11 @@ export default function ColumnsButton({ columns, isVisible, onToggle, onReset, h
                   )
                 })}
               </div>
+              {autoHiddenCount > 0 && (
+                <p className="mt-2 rounded-lg border border-dashed border-[var(--border)] px-2 py-1.5 text-[0.6rem] leading-snug text-[var(--text-muted)]">
+                  {autoHiddenCount} column{autoHiddenCount === 1 ? '' : 's'} auto-hidden for this screen width. Resize wider to see them.
+                </p>
+              )}
             </div>
           </>,
           document.body,

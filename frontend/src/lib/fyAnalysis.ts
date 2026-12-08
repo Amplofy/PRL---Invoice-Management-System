@@ -1,5 +1,5 @@
 import { invoiceAccrualAmount, type AccrualSnapshot } from './accrual'
-import { FY_MONTHS, fiscalBounds, invoiceBudgetDate, invoiceBudgetFy, isClosedFiscalYear } from './fiscal'
+import { FY_MONTHS, fiscalBounds, invoiceBudgetDate, invoiceBudgetFy, isAccrualOpenStatus, isClosedFiscalYear } from './fiscal'
 import { invoiceApprovedAmount, poGeneratedAmount, poReleasedAmount, PO_STATUS } from './paymentOrder'
 
 export interface FyAnalysisInvoice {
@@ -183,9 +183,11 @@ export function costElementBreakup(
       .filter((b) => b.fy === fy && (b.cost_element || 'Uncoded') === code)
       .reduce((s, b) => s + Number(b.amount ?? 0), 0)
     const ofCode = invoicesOfFy(invoices, fy).filter((i) => (i.cost_element || 'Uncoded') === code)
-    const invoiced = ofCode.reduce((s, i) => s + Number(i.amount ?? 0), 0)
+    const invoiced = ofCode
+      .filter((i) => !['Rejected', 'Void'].includes(String(i.status ?? '')))
+      .reduce((s, i) => s + invoiceApprovedAmount(i), 0)
     const unpaid = ofCode
-      .filter((i) => String(i.status ?? '') !== 'Paid')
+      .filter((i) => isAccrualOpenStatus(i.status))
       .reduce((s, i) => s + invoiceAccrualAmount(i), 0)
     const released = posOfFy(pos, fy)
       .filter((p) => (p.invoices?.cost_element || 'Uncoded') === code)

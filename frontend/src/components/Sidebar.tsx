@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import { useAuth, isAdmin, hasAnyPermission } from '../lib/auth'
+import { CURRENT_YEAR } from '../lib/format'
 
 interface NavEntry {
   to: string
@@ -40,21 +41,21 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     title: 'Operations',
     entries: [
-      { to: '/invoices', label: 'Invoices', icon: Receipt },
-      { to: '/workflow', label: 'Workflow Board', icon: Kanban },
-      { to: '/contracts', label: 'Contracts', icon: FileText },
-      { to: '/approvals', label: 'Approvals', icon: FileCheck2 },
-      { to: '/payment-orders', label: 'Payment Orders', icon: Banknote },
-      { to: '/po-history', label: 'PO History', icon: History },
+      { to: '/invoices', label: 'Invoices', icon: Receipt, anyPermission: ['invoice.view'] },
+      { to: '/workflow', label: 'Workflow Board', icon: Kanban, anyPermission: ['invoice.view'] },
+      { to: '/contracts', label: 'Contracts', icon: FileText, anyPermission: ['contract.view'] },
+      { to: '/approvals', label: 'Approvals', icon: FileCheck2, anyPermission: ['invoice.approve'] },
+      { to: '/payment-orders', label: 'Payment Orders', icon: Banknote, anyPermission: ['po.approve', 'po.generate'] },
+      { to: '/po-history', label: 'PO History', icon: History, anyPermission: ['po.approve', 'po.generate', 'reports.view'] },
     ],
   },
   {
     title: 'Insights',
     entries: [
-      { to: '/reports', label: 'Reports', icon: BarChart3 },
-      { to: '/audit-log', label: 'Audit Log', icon: ScrollText },
-      { to: '/delta', label: 'Delta Analyst', icon: Crosshair },
-      { to: '/followups', label: 'Follow-ups', icon: Mail },
+      { to: '/reports', label: 'Reports', icon: BarChart3, anyPermission: ['reports.view'] },
+      { to: '/audit-log', label: 'Audit Log', icon: ScrollText, anyPermission: ['audit.view'] },
+      { to: '/delta', label: 'Delta Analyst', icon: Crosshair, anyPermission: ['compare.data'] },
+      { to: '/followups', label: 'Follow-ups', icon: Mail, anyPermission: ['followup.send'] },
     ],
   },
   {
@@ -126,7 +127,7 @@ export default function Sidebar() {
         <div className="text-[0.7rem] font-medium text-[var(--text-muted)]">
           Built by <span className="font-semibold text-[var(--text-dim)]">Abdul Moiz</span>
         </div>
-        <div className="mt-0.5 text-[0.65rem] text-[var(--text-muted)]">© {new Date().getFullYear()} PRL</div>
+        <div className="mt-0.5 text-[0.65rem] text-[var(--text-muted)]">© {CURRENT_YEAR} PRL</div>
       </div>
     </aside>
   )

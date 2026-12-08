@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs'
+import type { Border, Borders, Cell, Workbook } from 'exceljs'
 
 export type CellKind = 'text' | 'money' | 'int' | 'pct' | 'date' | 'n'
 
@@ -80,12 +80,12 @@ function numFmt(kind: CellKind): string | undefined {
   return undefined
 }
 
-function thinBorder(): ExcelJS.Borders {
-  const edge: ExcelJS.Border = { style: 'thin', color: { argb: 'FFD5DEE7' } }
+function thinBorder(): Borders {
+  const edge: Border = { style: 'thin', color: { argb: 'FFD5DEE7' } }
   return { top: edge, left: edge, bottom: edge, right: edge, diagonal: { up: false, down: false, style: 'thin', color: { argb: 'FFD5DEE7' } } }
 }
 
-function applyKind(cell: ExcelJS.Cell, kind: CellKind, value: unknown) {
+function applyKind(cell: Cell, kind: CellKind, value: unknown) {
   if (kind === 'money' || kind === 'int' || kind === 'pct' || kind === 'n') {
     cell.value = asNumber(value)
     const fmt = numFmt(kind)
@@ -119,26 +119,26 @@ function groupBuckets(rows: Array<Record<string, unknown>>, key: string, sumKeys
   return [...buckets.values()].sort((a, b) => (lead ? (b.sums[lead] ?? 0) - (a.sums[lead] ?? 0) : b.rows.length - a.rows.length))
 }
 
-function paintHeader(cell: ExcelJS.Cell) {
+function paintHeader(cell: Cell) {
   cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: WHITE } }
   cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }
   cell.alignment = { vertical: 'middle', wrapText: true }
   cell.border = thinBorder()
 }
 
-function paintSubtotal(cell: ExcelJS.Cell) {
+function paintSubtotal(cell: Cell) {
   cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: NAVY } }
   cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUB } }
   cell.border = thinBorder()
 }
 
-function paintGrand(cell: ExcelJS.Cell) {
+function paintGrand(cell: Cell) {
   cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: WHITE } }
   cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN } }
   cell.border = thinBorder()
 }
 
-function writeCover(wb: ExcelJS.Workbook, meta: AnalysisMeta, sheetCount: number) {
+function writeCover(wb: Workbook, meta: AnalysisMeta, sheetCount: number) {
   const ws = wb.addWorksheet('Cover', { properties: { tabColor: { argb: NAVY } } })
   ws.columns = [{ width: 28 }, { width: 72 }]
   ws.mergeCells('A1:B1')
@@ -180,7 +180,7 @@ function writeCover(wb: ExcelJS.Workbook, meta: AnalysisMeta, sheetCount: number
   ws.getCell('A1').note = 'Fiscal year uses service start (service_from), else invoice date.'
 }
 
-function writeDataSheet(wb: ExcelJS.Workbook, spec: AnalysisSheet) {
+function writeDataSheet(wb: Workbook, spec: AnalysisSheet) {
   const name = spec.name.replace(/[\\/?*[\]]/g, ' ').slice(0, 31) || 'Sheet'
   const ws = wb.addWorksheet(name, {
     views: [{ state: 'frozen', ySplit: 4, topLeftCell: 'A5', activeCell: 'A5' }],
@@ -327,7 +327,7 @@ function colIndex(cols: AnalysisColumn[], key: string): number {
 
 type ChartSpec = { type: 'bar' | 'pie' | 'line' | 'col'; title: string; cats: string; vals: string; row: number }
 
-function writeDashboard(wb: ExcelJS.Workbook, sheets: AnalysisSheet[], layouts: SheetLayout[]): ChartSpec[] {
+function writeDashboard(wb: Workbook, sheets: AnalysisSheet[], layouts: SheetLayout[]): ChartSpec[] {
   const ws = wb.addWorksheet('Dashboard', { properties: { tabColor: { argb: GREEN } } })
   ws.columns = [{ width: 28 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }]
   ws.mergeCells('A1:F1')
@@ -479,7 +479,8 @@ async function injectCharts(buffer: ArrayBuffer, specs: ChartSpec[]): Promise<Ar
 }
 
 export async function downloadAnalysisWorkbook(filename: string, sheets: AnalysisSheet[], meta?: AnalysisMeta) {
-  const wb = new ExcelJS.Workbook()
+  const ExcelJS = (await import('exceljs')).default
+  const wb: Workbook = new ExcelJS.Workbook()
   wb.creator = 'PRL-EOMS'
   wb.created = new Date()
   wb.modified = new Date()

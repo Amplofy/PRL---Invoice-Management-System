@@ -1,27 +1,33 @@
 import { Router } from 'express'
 import { getAnonSupabase, getSupabase } from '../config/supabase.js'
 import { HttpError } from '../middleware/error.js'
+import { rateLimit } from '../middleware/rateLimit.js'
 import {
   LOCKOUT_LIMIT,
   lockoutMessage,
-  lockoutStatus,
-  recordLoginFailure,
-  recordLoginSuccess,
+  lockoutStatusShared,
+  recordLoginFailureShared,
+  recordLoginSuccessShared,
 } from '../services/loginLockout.js'
 import { loadAuthContext } from '../services/usersAdmin.js'
 
 export const authRouter = Router()
 
-authRouter.post('/login', async (req, res, next) => {
+authRouter.post('/login', rateLimit({ windowMs: 5 * 60_000, max: 20, keyPrefix: 'auth-login' }), async (req, res, next) => {
   try {
+    res.setHeader('Cache-Control', 'no-store')
     const email = String(req.body?.email ?? '').trim().toLowerCase()
     const password = String(req.body?.password ?? '')
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required' })
       return
     }
+    if (email.length > 254 || password.length > 1024) {
+      res.status(400).json({ error: 'Email or password is too long' })
+      return
+    }
 
-    const status = lockoutStatus(email)
+    const status = await lockoutStatusShared(email)
     if (status.locked) {
       res.status(429).json({
         error: lockoutMessage(status.remainingMs),
@@ -39,7 +45,7 @@ authRouter.post('/login', async (req, res, next) => {
 
     const { data, error } = await anon.auth.signInWithPassword({ email, password })
     if (error || !data.session || !data.user) {
-      const after = recordLoginFailure(email)
+      const after = await recordLoginFailureShared(email)
       if (after.locked) {
         res.status(429).json({
           error: lockoutMessage(after.remainingMs),
@@ -62,7 +68,7 @@ authRouter.post('/login', async (req, res, next) => {
       throw new HttpError(403, 'This account is inactive')
     }
 
-    recordLoginSuccess(email)
+    await recordLoginSuccessShared(email)
     res.json({
       session: {
         access_token: data.session.access_token,

@@ -13,7 +13,7 @@ const TONE_BG: Record<NonNullable<SummaryCardItem['tone']>, string> = {
   ok: 'linear-gradient(135deg, var(--accent-3), #0e9f6e)',
   warn: 'linear-gradient(135deg, #f59e0b, #d97706)',
   err: 'linear-gradient(135deg, var(--danger), #b91c1c)',
-  purple: 'linear-gradient(135deg, #8b5cf6, #6d28d9)',
+  purple: 'linear-gradient(135deg, var(--accent-4), var(--accent))',
   neutral: 'linear-gradient(135deg, var(--text-muted), var(--text-dim))',
 }
 

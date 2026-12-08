@@ -21,10 +21,31 @@ test('optionalNumber still parses real values', () => {
   assert.equal(optionalNumber({ amount: '0' }, 'amount'), 0)
 })
 
+test('optionalNumber reads accounting-formatted cells', () => {
+  assert.equal(optionalNumber({ amount: 'Rs 1,000.50' }, 'amount'), 1000.5)
+  assert.equal(optionalNumber({ amount: 'PKR 2,500' }, 'amount'), 2500)
+  assert.equal(optionalNumber({ amount: '(1,000)' }, 'amount'), -1000)
+  assert.equal(optionalNumber({ amount: 'Rs (1,000)' }, 'amount'), -1000)
+  assert.equal(optionalNumber({ amount: '$1,000.50' }, 'amount'), 1000.5)
+  assert.equal(optionalNumber({ amount: '1,000/-' }, 'amount'), 1000)
+})
+
+test('optionalNumber reads European and mixed grouping formats', () => {
+  assert.equal(optionalNumber({ amount: '1.000,50' }, 'amount'), 1000.5)
+  assert.equal(optionalNumber({ amount: '12,50' }, 'amount'), 12.5)
+  assert.equal(optionalNumber({ amount: '1,23,456' }, 'amount'), 123456)
+  assert.equal(optionalNumber({ amount: '1.234.567' }, 'amount'), 1234567)
+  assert.equal(optionalNumber({ amount: '1 000,50' }, 'amount'), 1000.5)
+  assert.equal(optionalNumber({ amount: '(1.000,50)' }, 'amount'), -1000.5)
+})
+
 test('optionalNumber rejects unreadable values', () => {
   assert.equal(optionalNumber({ amount: 'N/A' }, 'amount'), null)
   assert.equal(optionalNumber({ amount: '-' }, 'amount'), null)
   assert.equal(optionalNumber({ amount: NaN }, 'amount'), null)
+  assert.equal(optionalNumber({ amount: '1-2' }, 'amount'), null)
+  assert.equal(optionalNumber({ amount: '12/31/2026' }, 'amount'), null)
+  assert.equal(optionalNumber({ amount: '12abc34' }, 'amount'), null)
 })
 
 test('a workbook row with no approved column imports a null approved_amount', () => {

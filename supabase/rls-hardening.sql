@@ -11,6 +11,7 @@ alter table public.role_permissions enable row level security;
 alter table public.users enable row level security;
 alter table public.vendors enable row level security;
 alter table public.vendor_emails enable row level security;
+alter table public.products enable row level security;
 alter table public.contracts enable row level security;
 alter table public.contract_services enable row level security;
 alter table public.service_matrix enable row level security;
@@ -23,6 +24,8 @@ alter table public.notifications enable row level security;
 alter table public.app_settings enable row level security;
 alter table public.import_logs enable row level security;
 alter table public.import_batches enable row level security;
+alter table public.import_folders enable row level security;
+alter table public.import_files enable row level security;
 alter table public.comparisons enable row level security;
 alter table public.comparison_results enable row level security;
 alter table public.discrepancy_emails enable row level security;
@@ -41,3 +44,6 @@ create policy "profiles_select_own"
   for select
   to authenticated
   using (id = auth.uid());
+
+alter table public.invoice_services enable row level security;
+revoke all on public.invoice_services from anon, authenticated;

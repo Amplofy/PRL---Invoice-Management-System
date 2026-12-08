@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Download, TrendingUp, TrendingDown, Wallet, Landmark, Sparkles, CircleDollarSign, Gauge, Clock, Banknote, FileSpreadsheet, Lock, CalendarRange, Building2, ArrowUpDown } from 'lucide-react'
+import { Download, TrendingUp, TrendingDown, Wallet, Landmark, Sparkles, CircleDollarSign, Gauge, Clock, Banknote, FileSpreadsheet, Lock, CalendarRange, Building2, ArrowUpDown, Package } from 'lucide-react'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -60,6 +60,7 @@ interface Invoice {
   t1?: string | null
   t2?: string | null
   t3?: string | null
+  product?: string | null
   contracts: { contract_no: string | null; vendors: Array<{ name: string | null }> | null } | null
 }
 interface ReportPo {
@@ -296,7 +297,7 @@ export default function ReportsPage() {
   }
 
   const fyChoices = useMemo(() => nearbyFiscalYears(undefined, 2, 1), [])
-  const selectedFys = fyScope === 'all' ? fyChoices : [fyScope]
+  const selectedFys = useMemo(() => (fyScope === 'all' ? fyChoices : [fyScope]), [fyScope, fyChoices])
   const fySet = useMemo(() => new Set(selectedFys), [selectedFys])
   const fy = fyScope === 'all' ? ALL : fyScope
   const quarter = ALL
@@ -311,6 +312,7 @@ export default function ReportsPage() {
     const types = new Set<string>()
     const services = new Set<string>()
     const details = new Set<string>()
+    const products = new Set<string>()
     for (const inv of invoices) {
       const name = vendorNameOf(inv, '')
       if (name) vendors.add(name)
@@ -318,6 +320,7 @@ export default function ReportsPage() {
       if (inv.t1) types.add(inv.t1)
       if (inv.t2) services.add(inv.t2)
       if (inv.t3) details.add(inv.t3)
+      if (inv.product) products.add(inv.product)
     }
     return [
       { key: 'vendor', label: 'Vendor', type: 'select', options: [...vendors].sort().map((v) => ({ value: v, label: v })) },
@@ -326,6 +329,7 @@ export default function ReportsPage() {
       { key: 't1', label: 'Type', type: 'select', options: [...types].sort().map((v) => ({ value: v, label: v })) },
       { key: 't2', label: 'Service', type: 'select', options: [...services].sort().map((v) => ({ value: v, label: v })) },
       { key: 't3', label: 'Detail', type: 'select', options: [...details].sort().map((v) => ({ value: v, label: v })) },
+      { key: 'product', label: 'Product', type: 'select', options: [...products].sort().map((v) => ({ value: v, label: v })) },
       { key: 'status', label: 'Status', type: 'select', options: ['Pending', 'Approved', 'Rejected', 'Draft', 'Void', 'Paid'].map((s) => ({ value: s, label: s })) },
       { key: 'quarter', label: 'Quarter', type: 'select', options: QUARTERS.map((q) => ({ value: q, label: q })) },
       { key: 'invoice_date', label: 'Invoice date', type: 'date' },
@@ -356,7 +360,7 @@ export default function ReportsPage() {
   }, [invoices, fyScope, filters, filterColumns, filterLogic])
 
   const spendScoped = useMemo(
-    () => scoped.filter((inv) => !isAccrualOpenInvoice(inv)),
+    () => scoped.filter((inv) => !isAccrualOpenInvoice(inv) && isOpexSpendStatus(inv.status)),
     [scoped],
   )
 
@@ -612,6 +616,22 @@ export default function ReportsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spendScoped, metric])
 
+  const byProduct = useMemo(() => {
+    const map = new Map<string, { count: number; total: number }>()
+    for (const inv of spendScoped) {
+      const t = (inv.product ?? '').trim() || 'Uncoded'
+      const bucket = map.get(t) ?? { count: 0, total: 0 }
+      bucket.count += 1
+      bucket.total += metricValue(inv)
+      map.set(t, bucket)
+    }
+    return [...map.entries()]
+      .map(([product, v]) => ({ product, ...v }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 8)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spendScoped, metric])
+
   const byService = useMemo(() => {
     const map = new Map<string, { count: number; total: number }>()
     for (const inv of spendScoped) {
@@ -769,7 +789,7 @@ export default function ReportsPage() {
       .map(([name, v]) => ({ name, ...v, approvalRate: v.count > 0 ? (v.approved / v.count) * 100 : 0 }))
       .sort((a, b) => b.total - a.total)
       .slice(0, 6)
-  }, [scoped, metric])
+  }, [scoped])
 
   const aging = useMemo(() => {
     const buckets = [
@@ -893,6 +913,7 @@ export default function ReportsPage() {
   const maxVendor = Math.max(1, ...byVendor.map((v) => v.total))
   const maxType = Math.max(1, ...byType.map((v) => v.total))
   const maxService = Math.max(1, ...byService.map((v) => v.total))
+  const maxProduct = Math.max(1, ...byProduct.map((v) => v.total))
   const mixSegments: Array<{ key: keyof typeof categoryMix; label: string; color: string }> = [
     { key: 'OPEX', label: 'OPEX', color: c.accent },
     { key: 'CAPEX', label: 'CAPEX outlook', color: c.warn },
@@ -1464,7 +1485,7 @@ export default function ReportsPage() {
                     legend: {
                       display: selectedFys.length > 1,
                       position: 'bottom',
-                      labels: { color: c.ticks, boxWidth: 10, padding: 10 },
+                      labels: { color: c.ticks, boxWidth: 7, boxHeight: 7, padding: 14, usePointStyle: true, pointStyle: 'circle' },
                     },
                     tooltip: {
                       ...tooltipMotion(),
@@ -1679,7 +1700,7 @@ export default function ReportsPage() {
                 layout: { padding: { top: 8, right: 6, bottom: 0, left: 2 } },
                 ...chartMotion('line'),
                 plugins: {
-                  legend: { position: 'bottom', labels: { color: c.ticks, boxWidth: 10, padding: 12 } },
+                  legend: { position: 'bottom', labels: { color: c.ticks, boxWidth: 7, boxHeight: 7, padding: 14, usePointStyle: true, pointStyle: 'circle' } },
                   tooltip: { ...tooltipMotion() },
                 },
                 scales: {
@@ -1825,7 +1846,7 @@ export default function ReportsPage() {
       )}
 
       {view === 'spend' && (
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="report-card glass p-6 rise-in" style={{ animationDelay: '500ms' }}>
           <span className="flex items-center gap-2 text-[0.62rem] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             <Sparkles size={13} className="text-[var(--accent)]" /> Type leaderboard
@@ -1883,6 +1904,36 @@ export default function ReportsPage() {
               ))
             ) : (
               <EmptyState title="No service data" description="Invoices need Service (t2) to rank here." />
+            )}
+          </div>
+        </div>
+        <div className="report-card glass p-6 rise-in" style={{ animationDelay: '620ms' }}>
+          <span className="flex items-center gap-2 text-[0.62rem] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            <Package size={13} className="text-[var(--accent)]" /> Product leaderboard
+          </span>
+          <div className="mt-4 space-y-3.5">
+            {byProduct.length > 0 ? (
+              byProduct.map((row, i) => (
+                <div key={row.product}>
+                  <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-semibold">{row.product}</span>
+                    <b className="shrink-0">{fmtMetric(row.total)}</b>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-hover)]">
+                    <div
+                      className="report-fill h-full rounded-full"
+                      style={{
+                        width: `${(row.total / maxProduct) * 100}%`,
+                        ['--bar' as string]: i === 0 ? 'var(--accent-2)' : 'var(--accent)',
+                        opacity: i === 0 ? 1 : 0.82,
+                        animationDelay: `${i * 48}ms`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))
+            ) : (
+              <EmptyState title="No product data" description="Invoices need a product to rank here." />
             )}
           </div>
         </div>

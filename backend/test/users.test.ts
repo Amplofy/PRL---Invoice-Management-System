@@ -74,6 +74,7 @@ describe('usersService validation', () => {
   it('maps unique-constraint errors', () => {
     assert.equal(mapDbError('duplicate key value violates unique constraint "users_email_key"'), 'Email already exists')
     assert.equal(mapDbError('users_username_key'), 'Username already exists')
+    assert.equal(mapDbError('relation "users" does not exist', 'Failed to save user'), 'Failed to save user')
   })
 })
 
@@ -157,6 +158,14 @@ describe('usersService roles', () => {
     )
     assertCanRenameRole({ roleId: ADMIN_ROLE_ID, currentName: 'admin', nextName: 'admin' })
     assertCanRenameRole({ roleId: 'custom', currentName: 'night-shift', nextName: 'weekend' })
+    assert.throws(
+      () => assertCanRenameRole({ roleId: 'custom', currentName: 'night-shift', nextName: 'admin' }),
+      /reserved/,
+    )
+    assert.throws(
+      () => assertCanRenameRole({ roleId: 'custom', currentName: 'night-shift', nextName: 'superadmin' }),
+      /reserved/,
+    )
   })
 
   it('builds a unique username from email', () => {

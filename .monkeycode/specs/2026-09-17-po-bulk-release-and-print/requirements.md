@@ -16,7 +16,7 @@ Finance releases surveyor payment one payment order at a time from the Payment O
 - **Bulk Reject**: One finance rejection applied to several selected payment orders with one shared reason.
 - **Shared Channel Values**: One Released Via, Release Reference and Remarks set that Bulk Release records on every released payment order.
 - **Bulk Print**: One print job that renders several selected payment orders into a single printable document.
-- **Finance Role**: A user whose role is `admin`, `superadmin` or `finance`.
+- **Finance Role**: A user whose role is `admin` or `finance`, or a custom role with `po.approve`.
 - **FY Lock**: The closed-fiscal-year protection that requires an unlock before a write.
 - **Closed FY**: A fiscal year whose start year is earlier than the running fiscal year.
 - **Unpaid Prior-Year Invoice**: An invoice whose date belongs to a Closed FY and whose status is other than `Paid`.

@@ -28,7 +28,7 @@ import ThemePanel from './ThemePanel'
 import CommandPalette, { type CommandItem } from './ui/CommandPalette'
 import Notifications from './ui/Notifications'
 import { useAuth, isAdmin, canImportData, hasAnyPermission } from '../lib/auth'
-import { initials } from '../lib/format'
+import { CURRENT_YEAR, initials } from '../lib/format'
 import BrandLogo from './BrandLogo'
 import { SidebarNav } from './Sidebar'
 import { MasterAccessButton } from '../lib/masterAccess'
@@ -69,7 +69,7 @@ const COMMAND_ITEMS: CommandItem[] = [
 ]
 
 function LiveClock() {
-  const [now, setNow] = useState(new Date())
+  const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(t)
@@ -265,7 +265,7 @@ export default function Header() {
                 </span>
               </NavLink>
               <div className="mt-0.5 text-[0.65rem] text-[var(--text-muted)]">
-                Built by Abdul Moiz · © {new Date().getFullYear()} PRL
+                Built by Abdul Moiz · © {CURRENT_YEAR} PRL
               </div>
             </div>
           </div>
