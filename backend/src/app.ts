@@ -15,6 +15,7 @@ import { paymentOrdersRouter } from './routes/paymentOrders.js'
 import { fyLockRouter } from './routes/fyLock.js'
 import { authRouter } from './routes/auth.js'
 import { masterAccessRouter } from './routes/masterAccess.js'
+import { checkSchema } from './services/schemaHealth.js'
 import { withRequestContext } from './services/requestContext.js'
 
 export const app = express()
@@ -60,6 +61,22 @@ app.get('/api/health', async (_req, res) => {
   } catch (err) {
     console.error('[health] database check failed')
     res.status(503).json({ ok: false, service: 'prl-eoms-backend', db: 'unavailable' })
+  }
+})
+
+app.get('/api/health/schema', async (_req, res) => {
+  try {
+    const schema = await checkSchema()
+    res.status(schema.ok ? 200 : 503).json({ service: 'prl-eoms-backend', ...schema })
+  } catch (err) {
+    console.error('[health:schema] check failed', err)
+    res.status(503).json({
+      ok: false,
+      service: 'prl-eoms-backend',
+      error: 'Schema check failed',
+      missing: [],
+      unknown: [],
+    })
   }
 })
 
