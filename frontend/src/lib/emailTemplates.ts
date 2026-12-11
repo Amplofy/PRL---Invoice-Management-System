@@ -6,6 +6,8 @@ export interface EmailTemplate {
   label: string
   subject: string
   body: string
+  custom?: boolean
+  updatedAt?: string
 }
 
 export const MERGE_FIELDS = [
@@ -22,6 +24,21 @@ export const MERGE_FIELDS = [
   { key: 'discrepancyList', label: 'Discrepancy list' },
   { key: 'keyValue', label: 'Key value' },
 ] as const
+
+export const SAMPLE_MERGE_DATA: Record<string, string> = {
+  vendorName: 'M/s Karachi Surveyors',
+  contractNo: 'PRL/CON/2026/014',
+  invoiceNo: 'INV-2026-0022',
+  invoiceDate: '27-Jul-2026',
+  amount: 'Rs 980,000.00',
+  invoiceList: '- INV-2026-0022 (27-Jul-2026): Rs 980,000.00',
+  daysPending: '12',
+  department: 'Finance',
+  baseFileName: 'base.xlsx',
+  compareFileName: 'compare.xlsx',
+  discrepancyList: '- Amount differs for INV-2026-0022: Rs 980,000.00 vs Rs 970,000.00',
+  keyValue: 'INV-2026-0022',
+}
 
 export const EMAIL_TEMPLATES: EmailTemplate[] = [
   {
@@ -165,12 +182,44 @@ Pakistan Refinery Limited`,
   },
 ]
 
-export function templateById(id: string): EmailTemplate | undefined {
-  return EMAIL_TEMPLATES.find((t) => t.id === id)
+export function allTemplates(custom: EmailTemplate[] = []): EmailTemplate[] {
+  const customIds = new Set(custom.map((template) => template.id))
+  return [...EMAIL_TEMPLATES.filter((template) => !customIds.has(template.id)), ...custom]
 }
 
-export function templatesFor(kind: EmailKind): EmailTemplate[] {
-  return EMAIL_TEMPLATES.filter((t) => t.kind === kind)
+export function templateById(id: string, custom: EmailTemplate[] = []): EmailTemplate | undefined {
+  return allTemplates(custom).find((t) => t.id === id)
+}
+
+export function templatesFor(kind: EmailKind, custom: EmailTemplate[] = []): EmailTemplate[] {
+  return allTemplates(custom).filter((t) => t.kind === kind)
+}
+
+export function newTemplateId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return `custom-${crypto.randomUUID()}`
+  return `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+export function blankTemplate(kind: EmailKind = 'general'): EmailTemplate {
+  return {
+    id: newTemplateId(),
+    kind,
+    label: 'New template',
+    subject: '',
+    body: '',
+    custom: true,
+  }
+}
+
+export function templateIssues(template: EmailTemplate): string[] {
+  const issues: string[] = []
+  if (!template.label.trim()) issues.push('Give the template a name.')
+  if (template.label.length > 120) issues.push('Template name must be 120 characters or fewer.')
+  if (!template.subject.trim()) issues.push('Add a subject line.')
+  if (!template.body.trim()) issues.push('Add a message body.')
+  if (template.subject.length > 500) issues.push('Subject must be 500 characters or fewer.')
+  if (template.body.length > 20_000) issues.push('Message body must be 20,000 characters or fewer.')
+  return issues
 }
 
 export function renderMerge(template: string, data: Record<string, unknown>): string {

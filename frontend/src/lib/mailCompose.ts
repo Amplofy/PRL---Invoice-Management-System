@@ -47,17 +47,33 @@ function followupData(rows: FollowupRecord[], department: string): Record<string
   }
 }
 
+export interface FollowupComposeOptions {
+  templates?: EmailTemplate[]
+  override?: { subject?: string; body?: string }
+  cc?: string[]
+  bcc?: string[]
+}
+
+function withOverride(draft: MailDraft, override?: FollowupComposeOptions['override']): MailDraft {
+  return {
+    ...draft,
+    subject: override?.subject?.trim() ? override.subject : draft.subject,
+    body: override?.body?.trim() ? override.body : draft.body,
+  }
+}
+
 export function buildFollowupDraft(
   rows: FollowupRecord[],
   tpl: EmailTemplate,
   department: string,
   to: string[],
-  extras?: { bcc?: string[] },
+  extras?: { bcc?: string[]; cc?: string[] },
 ): MailDraft {
   const data = followupData(rows, department)
   return {
     to,
     bcc: extras?.bcc,
+    cc: extras?.cc,
     subject: renderTemplateSubject(tpl, data),
     body: renderTemplateBody(tpl, data),
   }
@@ -68,12 +84,18 @@ export function buildFollowupPlan(
   templateId: string,
   department: string,
   mode: BulkMode,
+  options: FollowupComposeOptions = {},
 ): BulkPlan {
-  const tpl = templateById(templateId) ?? templateById('followup-standard')!
+  const tpl = templateById(templateId, options.templates) ?? templateById('followup-standard', options.templates)!
+  const cc = uniqueRecipients(options.cc ?? [])
+  const extraBcc = uniqueRecipients(options.bcc ?? [])
   if (mode === 'combined') {
     const emails = uniqueRecipients(rows.map((r) => r.email).filter(Boolean))
-    const draft = buildFollowupDraft(rows, tpl, department, [], { bcc: emails })
-    return { mode, drafts: emails.length ? [draft] : [] }
+    const draft = buildFollowupDraft(rows, tpl, department, [], {
+      bcc: uniqueRecipients([...emails, ...extraBcc]),
+      cc,
+    })
+    return { mode, drafts: emails.length ? [withOverride(draft, options.override)] : [] }
   }
   const byVendor = new Map<string, FollowupRecord[]>()
   for (const r of rows) {
@@ -86,7 +108,7 @@ export function buildFollowupPlan(
   const drafts: MailDraft[] = []
   for (const group of byVendor.values()) {
     const email = group[0]!.email
-    drafts.push(buildFollowupDraft(group, tpl, department, [email]))
+    drafts.push(withOverride(buildFollowupDraft(group, tpl, department, [email], { bcc: extraBcc, cc }), options.override))
   }
   return { mode, drafts }
 }
@@ -101,8 +123,9 @@ export function buildDiscrepancyDraft(opts: {
   keyValue: string
   discrepancyList: string
   notes?: string
+  templates?: EmailTemplate[]
 }): MailDraft {
-  const tpl = templateById(opts.templateId) ?? templateById('discrepancy-standard')!
+  const tpl = templateById(opts.templateId, opts.templates) ?? templateById('discrepancy-standard', opts.templates)!
   let list = opts.discrepancyList
   if (opts.notes?.trim()) list += `\n\nAdditional notes:\n${opts.notes.trim()}`
   const data = {
