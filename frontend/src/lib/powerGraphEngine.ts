@@ -1,5 +1,6 @@
 import { profileFile, parseNumberLoose, parseDateLoose, type ColumnMeta, type FileProfile, type ValueKind } from './deltaEngine'
 import type { FilterColumnDef } from './filters'
+import { matrixForGroup, reshapeMatrix, type TableShape } from './tableShape'
 
 export type AggFn = 'sum' | 'avg' | 'count' | 'min' | 'max'
 export type ChartKind = 'bar' | 'line' | 'doughnut' | 'pie' | 'hbar'
@@ -9,6 +10,9 @@ export interface PowerGroup {
   rowCount: number
   rows: Record<string, unknown>[]
   columns: string[]
+  rawRows?: unknown[][]
+  shape?: TableShape
+  defaultShape?: TableShape
   warnings?: string[]
 }
 
@@ -58,6 +62,19 @@ export function inferColumns(rows: Record<string, unknown>[]): string[] {
 
 export function capRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
   return rows.length > POWER_ROW_CAP ? rows.slice(0, POWER_ROW_CAP) : rows
+}
+
+export function reshapePowerGroup(group: PowerGroup, shape: TableShape): PowerGroup {
+  const raw = group.rawRows?.length ? group.rawRows : matrixForGroup(group.rows, group.columns, group.shape ?? group.defaultShape)
+  const shaped = reshapeMatrix(raw, shape, group.columns)
+  return {
+    ...group,
+    columns: shaped.columns,
+    rows: capRows(shaped.rows),
+    rowCount: shaped.rows.length,
+    rawRows: raw,
+    shape,
+  }
 }
 
 export function workingSet(sources: PowerSource[]): { rows: Record<string, unknown>[]; columns: string[] } {
@@ -305,11 +322,11 @@ export function pickBestGroup(groups: PowerGroup[]): PowerGroup | null {
 }
 
 export function formatHint(_demo: boolean): string {
-  return 'CSV, XLSX, TXT, TSV, JSON or PDF'
+  return 'CSV, TSV, XLSX, JSON, TXT, MD, HTML, DOCX, PDF or images'
 }
 
 export function acceptList(_demo: boolean): string {
-  return '.csv,.xlsx,.txt,.tsv,.json,.pdf'
+  return '.csv,.tsv,.txt,.json,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.html,.htm,.docx,.md'
 }
 
 export function parseTsvGroups(text: string, name: string): PowerGroup[] {

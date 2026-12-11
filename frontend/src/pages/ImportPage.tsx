@@ -14,7 +14,7 @@ import { getImportFileLink, uploadImportFile, type ImportLibraryFile } from '../
 import { Select } from '../components/ui/Field'
 import { useAuth, isAdmin } from '../lib/auth'
 import {
-  readWorkbook, detectHeaderRow, buildColumns, dataRows, type ParsedWorkbook, type SourceColumn,
+  readImportWorkbook, detectHeaderRow, buildColumns, dataRows, type ParsedWorkbook, type SourceColumn,
 } from '../lib/importParser'
 import {
   IMPORT_SCHEMAS, autoMap, applyMapping, loadTemplate, saveTemplate, norm,
@@ -34,7 +34,7 @@ const STEPS: Array<{ id: Step; label: string }> = [
   { id: 5, label: 'Confirm' },
 ]
 
-const ACCEPT = '.csv,.xlsx'
+const ACCEPT = '.csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 
 interface CanonicalRow {
   index: number
@@ -50,6 +50,7 @@ export default function ImportPage() {
   const [step, setStep] = useState<Step>(1)
   const [dragOver, setDragOver] = useState(false)
   const [parsing, setParsing] = useState(false)
+  const [parseNote, setParseNote] = useState('')
   const [saveToLibrary, setSaveToLibrary] = useState(true)
   const [libraryFolderId, setLibraryFolderId] = useState('')
   const [libraryRefresh, setLibraryRefresh] = useState(0)
@@ -178,17 +179,34 @@ export default function ImportPage() {
     setImportResult(null)
     setWb(null)
     setFileName(file.name)
+    setParseNote('Reading file…')
     try {
-      const parsed = await readWorkbook(file)
+      const parsed = await readImportWorkbook(file, (progress) => {
+        if (progress.status) {
+          setParseNote(
+            progress.page
+              ? `${progress.status} · page ${progress.page}${progress.pageCount ? ` of ${progress.pageCount}` : ''}`
+              : progress.status,
+          )
+        }
+      })
       const detection = detectImport(parsed)
+      const storable = /\.(?:csv|xlsx|pdf)$/i.test(file.name)
       if (saveCopy && saveToLibrary) {
-        try {
-          const saved = await uploadImportFile(file, libraryFolderId || null, detection.best?.type ?? type)
-          setLibraryRefresh((value) => value + 1)
-          toast.success('Validated copy saved', `${saved.validation.rowCount.toLocaleString()} rows · ${saved.file.name}`)
-        } catch (e) {
-          toast.error('File blocked by security checks', (e as Error).message)
-          return
+        if (!storable) {
+          toast.info('Scanned image parsed locally', 'Images are not copied to the import library; only the extracted rows are used.')
+        } else {
+          try {
+            const saved = await uploadImportFile(file, libraryFolderId || null, detection.best?.type ?? type)
+            setLibraryRefresh((value) => value + 1)
+            if (saved.validation.rowCount === 0) {
+              toast.info('Validated copy saved without rows', 'The server could not read rows from this scan. The local OCR rows are ready for mapping.')
+            } else {
+              toast.success('Validated copy saved', `${saved.validation.rowCount.toLocaleString()} rows · ${saved.file.name}`)
+            }
+          } catch (e) {
+            toast.info('Library copy skipped', `${(e as Error).message} The parsed rows are still available for review.`)
+          }
         }
       }
       setWb(parsed)
@@ -207,6 +225,7 @@ export default function ImportPage() {
       toast.error('Could not read file', (e as Error).message)
     } finally {
       setParsing(false)
+      setParseNote('')
     }
   }
 
@@ -493,9 +512,9 @@ export default function ImportPage() {
               Dynamic import
             </div>
             <p className="mt-1 max-w-3xl text-xs text-[var(--text-muted)]">
-              Drop any CSV or XLSX file. EOMS inspects the headers and sample values, then selects the
-              target, worksheet, header row and field mapping automatically. You can override any of those
-              choices before review.
+              Drop a CSV, XLSX, PDF or scanned image. EOMS extracts the table with OCR when needed, then
+              selects the target, worksheet, header row and field mapping automatically. You can override
+              any of those choices before review.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               {IMPORT_TARGETS.map((target) => (
@@ -534,10 +553,10 @@ export default function ImportPage() {
                 <Upload size={26} className="text-[var(--accent)]" />
               </div>
               <div className="text-sm font-semibold">
-                {parsing ? 'Reading workbook…' : 'Drag & drop your file here'}
+                {parsing ? (parseNote || 'Reading file…') : 'Drag & drop your file here'}
               </div>
               <div className="text-xs text-[var(--text-muted)]">
-                or click to browse · CSV or XLSX · target and columns detected automatically
+                or click to browse · CSV, XLSX, PDF or scanned image · OCR supported
               </div>
               <Button variant="ghost" size="sm">
                 <FileSpreadsheet size={15} /> Choose file

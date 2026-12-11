@@ -336,11 +336,25 @@ export function keyCandidates(
   const fuzzyRate = (bc: string, cc: string): number => {
     if (baseRows.length === 0) return 0
     const cKeys = compareRows.map((r) => fuzzKey(r[cc])).filter(Boolean)
+    const used = new Set<number>()
     let hit = 0
     for (const br of baseRows.slice(0, 200)) {
       const bk = fuzzKey(br[bc])
       if (!bk) continue
-      if (cKeys.some((ck) => similarity(bk, ck) >= FUZZ_THRESHOLD)) hit++
+      let best = -1
+      let bestScore = 0
+      for (let index = 0; index < cKeys.length; index++) {
+        if (used.has(index)) continue
+        const score = similarity(bk, cKeys[index]!)
+        if (score > bestScore) {
+          bestScore = score
+          best = index
+        }
+      }
+      if (best >= 0 && bestScore >= FUZZ_THRESHOLD) {
+        used.add(best)
+        hit++
+      }
     }
     return hit / Math.min(baseRows.length, 200)
   }
@@ -369,15 +383,18 @@ export function keyCandidates(
       if (!kindCompatible) continue
 
       const exactRate = rateOf((r) => String(r[bc.name] ?? '').trim(), (r) => String(r[cc.name] ?? '').trim())
+      const unique = Math.min(bc.uniqueRatio, cc.uniqueRatio)
+      const duplicatePenalty = (1 - unique) * 0.6
       if (exactRate > 0.05) {
-        const score = exactRate * 0.65 + hscore * 0.2 + Math.min(bc.uniqueRatio, cc.uniqueRatio) * 0.15
+        const score = exactRate * 0.5 + hscore * 0.2 + unique * 0.35 - duplicatePenalty
         out.push({ id: `exact:${bc.name}|${cc.name}`, strategy: 'exact', baseCols: [bc.name], compareCols: [cc.name], matchRate: exactRate, score })
       }
 
       if (bc.kind === 'text' && cc.kind === 'text') {
         const fr = fuzzyRate(bc.name, cc.name)
         if (fr > exactRate + 0.05 && fr > 0.1) {
-          const score = fr * 0.7 + hscore * 0.15 + Math.min(bc.uniqueRatio, cc.uniqueRatio) * 0.15
+          const idPenalty = bc.idLike && cc.idLike ? 0.25 : 0
+          const score = fr * 0.5 + hscore * 0.2 + unique * 0.3 - duplicatePenalty - idPenalty
           out.push({ id: `fuzzy:${bc.name}|${cc.name}`, strategy: 'fuzzy', baseCols: [bc.name], compareCols: [cc.name], matchRate: fr, score })
         }
       }
@@ -433,7 +450,9 @@ export function keyCandidates(
     score: posRate * 0.4,
   })
 
-  out.sort((a, b) => b.score - a.score)
+  const bonus = (candidate: KeyCandidate) =>
+    candidate.strategy === 'exact' ? 0.08 : candidate.strategy === 'composite' ? 0.04 : candidate.strategy === 'numeric' ? 0.02 : 0
+  out.sort((a, b) => b.score + bonus(b) - (a.score + bonus(a)))
   return out.slice(0, 8)
 }
 

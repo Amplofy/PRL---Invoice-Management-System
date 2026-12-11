@@ -63,7 +63,8 @@ function scoreMapping(type: ImportType, mapping: MappingState): Omit<ImportCandi
   const coverage = schema.length === 0 ? 0 : mapped / schema.length
   const requiredCoverage = requiredTotal === 0 ? 1 : requiredMapped / requiredTotal
   const highRatio = mapped === 0 ? 0 : highConfidence / mapped
-  const score = Math.round((requiredCoverage * 0.6 + coverage * 0.25 + highRatio * 0.15) * 100)
+  const absolute = Math.min(mapped / 6, 1) * 0.15 + Math.min(requiredMapped / 3, 1) * 0.1
+  const score = Math.round((requiredCoverage * 0.4 + coverage * 0.2 + highRatio * 0.15 + absolute) * 100)
   return { score, mapped, requiredMapped, requiredTotal, highConfidence }
 }
 

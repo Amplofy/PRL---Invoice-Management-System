@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Download, TrendingUp, TrendingDown, Wallet, Landmark, Sparkles, CircleDollarSign, Gauge, Clock, Banknote, FileSpreadsheet, Lock, CalendarRange, Building2, ArrowUpDown, Package } from 'lucide-react'
 import {
   Chart as ChartJS,
@@ -36,7 +35,6 @@ import { applyFilters, type FilterColumnDef, type FilterLogic, type FilterState 
 import { isSignedOff } from '../lib/invoice'
 import { costElementBreakup, filterAccrualYears, yearlyBudgetFigures, type AccrualSortKey } from '../lib/fyAnalysis'
 import AccrualAnalysisPanel from './AccrualAnalysisPanel'
-import PowerGraphPage from './PowerGraphPage'
 import { ChartStage, MixWave } from '../components/ui/EnergyWave'
 import { contractNoOf, vendorNameOf } from '../lib/relations'
 import { barDataset, chartMotion, doughnutSlice, gradientBarFill, reportBarCrown, tooltipMotion, waveLine } from '../lib/chartWave'
@@ -179,10 +177,6 @@ interface Insight {
 }
 
 export default function ReportsPage() {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const [pgOpen, setPgOpen] = useState(() => searchParams.get('pg') === '1')
-  const [pgLeaving, setPgLeaving] = useState(false)
-  const pgLeaveTimer = useRef<number>(0)
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [contracts, setContracts] = useState<Contract[]>([])
   const [yearBudgets, setYearBudgets] = useState<YearBudget[]>([])
@@ -205,43 +199,6 @@ export default function ReportsPage() {
   const toast = useToast()
   const c = useThemeColors()
 
-  const beginPgLeave = useCallback(() => {
-    if (pgLeaving) return
-    setPgLeaving(true)
-    window.clearTimeout(pgLeaveTimer.current)
-    pgLeaveTimer.current = window.setTimeout(() => {
-      setPgOpen(false)
-      setPgLeaving(false)
-    }, 340)
-  }, [pgLeaving])
-
-  useEffect(() => () => window.clearTimeout(pgLeaveTimer.current), [])
-
-  useEffect(() => {
-    const want = searchParams.get('pg') === '1'
-    if (want && !pgOpen) {
-      setPgLeaving(false)
-      setPgOpen(true)
-    } else if (!want && pgOpen && !pgLeaving) {
-      beginPgLeave()
-    }
-  }, [searchParams, pgOpen, pgLeaving, beginPgLeave])
-
-  const openPowerGraph = () => {
-    window.clearTimeout(pgLeaveTimer.current)
-    setPgLeaving(false)
-    setPgOpen(true)
-    const next = new URLSearchParams(searchParams)
-    next.set('pg', '1')
-    setSearchParams(next, { replace: true })
-  }
-
-  const exitPowerGraph = () => {
-    const next = new URLSearchParams(searchParams)
-    next.delete('pg')
-    setSearchParams(next, { replace: true })
-    beginPgLeave()
-  }
   const [drill, setDrill] = useState<{ title: string; subtitle: string; rows: DrillRow[]; listQuery?: InvoiceListQuery } | null>(null)
   const [spendHover, setSpendHover] = useState<number | null>(null)
 
@@ -883,14 +840,6 @@ export default function ReportsPage() {
     }
   }
 
-  if (pgOpen) {
-    return (
-      <div className={pgLeaving ? 'pg-leave' : 'pg-enter'}>
-        <PowerGraphPage onExit={exitPowerGraph} />
-      </div>
-    )
-  }
-
   if (loading) {
     return <div className="py-24 text-center text-[var(--text-muted)]">Loading reports…</div>
   }
@@ -931,14 +880,9 @@ export default function ReportsPage() {
         title="Reports & Analysis"
         description="Analyse spend, budget, accruals and AP aging. Generate an Excel workbook from Gen Report."
         actions={
-          <>
-            <Button variant="ghost" className="pg-launch" onClick={openPowerGraph}>
-              <Sparkles size={16} /> Power Graph
-            </Button>
-            <Button variant="primary" onClick={() => setGenOpen(true)}>
-              <FileSpreadsheet size={16} /> Gen Report
-            </Button>
-          </>
+          <Button variant="primary" onClick={() => setGenOpen(true)}>
+            <FileSpreadsheet size={16} /> Gen Report
+          </Button>
         }
       />
 

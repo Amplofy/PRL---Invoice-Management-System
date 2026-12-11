@@ -339,7 +339,7 @@ export default function DashboardPage() {
             <div className="ct-spotlight-title">
               {greeting()}, <span className="gradient-text">Control Tower</span>
             </div>
-            <div className="ct-spotlight-date">{today}</div>
+            <div className="ct-spotlight-date"><span className="ct-live-dot" aria-hidden="true" /> {today}</div>
           </div>
           <div className="ct-spotlight-stats">
             <span className="ct-spotlight-stat">

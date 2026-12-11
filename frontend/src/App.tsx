@@ -21,7 +21,7 @@ const ReportsPage = lazy(() => import('./pages/ReportsPage'))
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage'))
 const ImportPage = lazy(() => import('./pages/ImportPage'))
 const FollowupsPage = lazy(() => import('./pages/FollowupsPage'))
-const DeltaAnalystPage = lazy(() => import('./pages/DeltaAnalystPage'))
+const DataStudioPage = lazy(() => import('./pages/DataStudioPage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const UsersPage = lazy(() => import('./pages/UsersPage'))
 
@@ -112,8 +112,9 @@ export default function App() {
                 <Route path="reports" element={<PermissionLayout anyPermission={['reports.view']}><ReportsPage /></PermissionLayout>} />
                 <Route path="audit-log" element={<PermissionLayout anyPermission={['audit.view']}><AuditLogPage /></PermissionLayout>} />
                 <Route path="followups" element={<PermissionLayout anyPermission={['followup.send']}><FollowupsPage /></PermissionLayout>} />
-                <Route path="delta" element={<PermissionLayout anyPermission={['compare.data']}><DeltaAnalystPage /></PermissionLayout>} />
-                <Route path="power-graph" element={<Navigate to="/reports?pg=1" replace />} />
+                <Route path="delta" element={<Navigate to="/studio" replace />} />
+                <Route path="studio" element={<PermissionLayout anyPermission={['compare.data', 'reports.view']}><DataStudioPage /></PermissionLayout>} />
+                <Route path="power-graph" element={<Navigate to="/studio" replace />} />
               </Route>
               <Route path="/admin" element={<ProtectedAdminLayout />}>
                 <Route index element={<AdminPage />} />

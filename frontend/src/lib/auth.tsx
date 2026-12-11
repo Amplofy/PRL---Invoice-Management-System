@@ -2,7 +2,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { supabase, isDemoMode, exitDemo } from './supabase'
 import { apiGet, ApiError } from './api'
 import { clearPowerGraphSession } from './powerGraphSession'
-import { clearDeltaMethods } from './deltaMethods'
 import { clearImportTemplates } from './importMapping'
 
 export interface AuthUser {
@@ -101,7 +100,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     clearPowerGraphSession()
-    clearDeltaMethods()
     clearImportTemplates()
     window.dispatchEvent(new Event('prl:session-ended'))
     exitDemo()

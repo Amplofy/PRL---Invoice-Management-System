@@ -20,7 +20,7 @@ import {
   ScrollText,
   Upload,
   Mail,
-  Crosshair,
+  TableProperties,
   Settings,
   Users,
 } from 'lucide-react'
@@ -46,7 +46,7 @@ const TITLES: Record<string, string> = {
   '/audit-log': 'Audit Log',
   '/import': 'Data Import',
   '/followups': 'Follow-ups',
-  '/delta': 'Delta Analyst',
+  '/studio': 'Data Studio',
   '/admin': 'Administration',
   '/users': 'Users & Roles',
 }
@@ -63,7 +63,7 @@ const COMMAND_ITEMS: CommandItem[] = [
   { id: 'audit-log', label: 'Audit Log', icon: <ScrollText size={16} />, path: '/audit-log' },
   { id: 'import', label: 'Import Data', icon: <Upload size={16} />, path: '/import' },
   { id: 'followups', label: 'Follow-up Emails', icon: <Mail size={16} />, path: '/followups' },
-  { id: 'delta', label: 'Delta Analyst', icon: <Crosshair size={16} />, path: '/delta' },
+  { id: 'studio', label: 'Data Studio', icon: <TableProperties size={16} />, path: '/studio' },
   { id: 'admin', label: 'Administration', icon: <Settings size={16} />, path: '/admin' },
   { id: 'users', label: 'Users & Roles', icon: <Users size={16} />, path: '/users' },
 ]

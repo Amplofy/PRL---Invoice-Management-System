@@ -33,6 +33,7 @@ import EmptyState from '../components/ui/EmptyState'
 import ActionMenu from '../components/ui/ActionMenu'
 import AdvancedFilter from '../components/ui/AdvancedFilter'
 import { Field, Select } from '../components/ui/Field'
+import Tabs from '../components/ui/Tabs'
 import { useToast } from '../components/ui/Toast'
 import { printWhenReady } from '../lib/printWindow'
 import { apiGet } from '../lib/api'
@@ -44,14 +45,17 @@ import { barDataset, chartMotion, doughnutSlice, gradientBarFill, reportBarCrown
 import { applyFilters, type FilterLogic, type FilterState } from '../lib/filters'
 import { downloadCSV, sortRows, type SortDirection } from '../lib/export'
 import { downloadAnalysisWorkbook, type AnalysisColumn } from '../lib/analysisWorkbook'
-import { parseNumberLoose } from '../lib/deltaEngine'
+import { parseNumberLoose, profileFile, suggestPairs, keyCandidates } from '../lib/deltaEngine'
 import {
+  addFormulaColumn,
   addPowerChart,
+  addPowerSource,
   clearPowerGraphSession,
   ingestPowerGraphFiles,
-  powerGraphAccept,
   removePowerChart,
   removePowerSource,
+  removeFormulaColumn,
+  reshapePowerGroupInSession,
   restoreOfficialRecords,
   setOfficialRecords,
   setPowerQuery,
@@ -70,6 +74,7 @@ import {
   aggregateSeries,
   cellKind,
   displayCell,
+  newId,
   filterColumnsFor,
   formatHint,
   kindOf,
@@ -79,7 +84,14 @@ import {
   type AggFn,
   type ChartKind,
   type PowerChart,
+  type PowerGroup,
+  type PowerSource,
 } from '../lib/powerGraphEngine'
+import { applyFormulaColumns, compileFormula, validateFormula, type FormulaColumnDef } from '../lib/formulaEngine'
+import { buildIntelligence, joinTables, pivotTable, type ComparePair, type JoinMatchMode, type JoinParent, type JoinResult, type JoinType, type PivotAgg, type PivotResult } from '../lib/dataStudioEngine'
+import { STUDIO_ACCEPT } from '../lib/universalExtract'
+import { StudioCompare, StudioFormulas, StudioOverview, StudioPivot, StudioProfile, TableShapeEditor } from '../components/studio/DataStudioPanels'
+import DataGrid from '../components/studio/DataGrid'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Tooltip, Legend, Filler, reportBarCrown)
 
@@ -89,6 +101,15 @@ const CHART_TYPES: Array<{ value: ChartKind; label: string }> = [
   { value: 'line', label: 'Line' },
   { value: 'doughnut', label: 'Doughnut' },
   { value: 'pie', label: 'Pie' },
+]
+
+const STUDIO_TABS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'explore', label: 'Explore' },
+  { id: 'formulas', label: 'Formulas' },
+  { id: 'compare', label: 'Compare' },
+  { id: 'pivot', label: 'Pivot' },
+  { id: 'profile', label: 'Profile' },
 ]
 
 const AGGS: Array<{ value: AggFn; label: string }> = [
@@ -103,7 +124,7 @@ function palette(c: { accent: string; accent2: string; accent3: string; accent4:
   return [c.accent, c.accent2, c.accent3, c.accent4, c.ok, c.warn, '#60a5fa', '#c084fc']
 }
 
-export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
+export default function DataStudioPage({ onExit }: { onExit?: () => void }) {
   const session = usePowerGraphSession()
   const toast = useToast()
   const colors = useThemeColors()
@@ -114,6 +135,27 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
   const [logic, setLogic] = useState<FilterLogic>('and')
   const [showCols, setShowCols] = useState(false)
   const [loadingOfficial, setLoadingOfficial] = useState(true)
+  const [tab, setTab] = useState<'overview' | 'explore' | 'formulas' | 'compare' | 'pivot' | 'profile'>('overview')
+  const [formulaName, setFormulaName] = useState('')
+  const [formulaText, setFormulaText] = useState('')
+  const [formulaFormat, setFormulaFormat] = useState<FormulaColumnDef['format']>('auto')
+  const [formulaFilter, setFormulaFilter] = useState('')
+  const [formulaFilterActive, setFormulaFilterActive] = useState(false)
+  const [joinLeftId, setJoinLeftId] = useState('')
+  const [joinRightId, setJoinRightId] = useState('')
+  const [joinLeftKey, setJoinLeftKey] = useState('')
+  const [joinRightKey, setJoinRightKey] = useState('')
+  const [joinType, setJoinType] = useState<JoinType>('full')
+  const [joinParent, setJoinParent] = useState<JoinParent>('left')
+  const [joinMatchMode, setJoinMatchMode] = useState<JoinMatchMode>('smart')
+  const [joinTolerance, setJoinTolerance] = useState('0')
+  const [joinPairs, setJoinPairs] = useState<ComparePair[]>([])
+  const [joinResult, setJoinResult] = useState<JoinResult | null>(null)
+  const [pivotRow, setPivotRow] = useState('')
+  const [pivotCol, setPivotCol] = useState('')
+  const [pivotValue, setPivotValue] = useState('')
+  const [pivotAgg, setPivotAgg] = useState<PivotAgg>('sum')
+  const [pivotResult, setPivotResult] = useState<PivotResult | null>(null)
   const demo = isDemoMode()
   const [, liveVersion] = useLiveDomain(['invoices', 'contracts'])
 
@@ -139,8 +181,33 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
     }
   }, [liveVersion, toast])
 
-  const { rows, columns } = useMemo(() => workingSet(session.sources), [session.sources])
+  const base = useMemo(() => workingSet(session.sources), [session.sources])
+  const computed = useMemo(() => applyFormulaColumns(base.rows, base.columns, session.formulas), [base, session.formulas])
+  const rows = computed.rows
+  const columns = computed.columns
   const profile = useMemo(() => profileWorking(rows, columns), [rows, columns])
+  const intelligence = useMemo(() => buildIntelligence(rows, columns, profile), [rows, columns, profile])
+  const tableOptions = useMemo(() => session.sources.flatMap((source) =>
+    source.groups
+      .filter((group) => group.rows.length > 0)
+      .map((group) => {
+        const groupColumns = group.columns.length ? group.columns : Object.keys(group.rows[0] ?? {})
+        const applied = applyFormulaColumns(group.rows, groupColumns, session.formulas)
+        return {
+          id: `${source.id}::${group.name}`,
+          label: `${source.fileName} · ${group.name}`,
+          rows: applied.rows,
+          columns: applied.columns,
+        }
+      }),
+  ), [session.sources, session.formulas])
+  const leftTable = tableOptions.find((option) => option.id === joinLeftId) ?? null
+  const rightTable = tableOptions.find((option) => option.id === joinRightId) ?? null
+  const formulaFilterState = useMemo(() => {
+    if (!formulaFilter.trim()) return { formula: null as ReturnType<typeof compileFormula> | null, error: '' }
+    try { return { formula: compileFormula(formulaFilter), error: '' } }
+    catch (error) { return { formula: null, error: error instanceof Error ? error.message : 'Invalid filter formula' } }
+  }, [formulaFilter])
   const filterCols = useMemo(() => filterColumnsFor(profile, columns, rows), [profile, columns, rows])
   const catCols = useMemo(
     () => columns.filter((c) => kindOf(profile, c) !== 'number' || c === FILE_COL || c === SHEET_COL),
@@ -163,8 +230,12 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
         shown.some((col) => String(row[col] ?? '').toLowerCase().includes(q)),
       )
     }
+    if (formulaFilterActive && formulaFilterState.formula) {
+      const source = next
+      next = source.filter((row, index) => Boolean(formulaFilterState.formula!.evaluate({ row, rows: source, columns, rowIndex: index })))
+    }
     return next
-  }, [rows, filters, filterCols, profile, logic, session.query, shown])
+  }, [rows, filters, filterCols, profile, logic, session.query, shown, formulaFilterActive, formulaFilterState, columns])
 
   const sorted = useMemo(() => {
     return sortRows(filtered, session.sortKey, session.sortDir as SortDirection, (row, key) => {
@@ -194,6 +265,153 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
     },
     [toast],
   )
+
+  useEffect(() => {
+    if (!joinLeftId && tableOptions[0]) setJoinLeftId(tableOptions[0].id)
+    if (!joinRightId && tableOptions[1]) setJoinRightId(tableOptions[1].id)
+  }, [tableOptions, joinLeftId, joinRightId])
+
+  useEffect(() => {
+    if (!leftTable) return
+    const leftProfile = profileFile(leftTable.rows, leftTable.columns)
+    const candidate = keyCandidates(leftTable.rows, leftTable.rows, leftProfile, leftProfile)[0]
+    setJoinLeftKey((current) => current && leftTable.columns.includes(current) ? current : candidate?.baseCols[0] ?? leftTable.columns[0] ?? '')
+  }, [leftTable])
+
+  useEffect(() => {
+    if (!rightTable) return
+    const rightProfile = profileFile(rightTable.rows, rightTable.columns)
+    const candidate = keyCandidates(rightTable.rows, rightTable.rows, rightProfile, rightProfile)[0]
+    setJoinRightKey((current) => current && rightTable.columns.includes(current) ? current : candidate?.baseCols[0] ?? rightTable.columns[0] ?? '')
+  }, [rightTable])
+
+  useEffect(() => {
+    if (!leftTable || !rightTable || !joinLeftKey || !joinRightKey) return
+    const pairs = suggestPairs(leftTable.columns, rightTable.columns, [joinLeftKey], [joinRightKey])
+    setJoinPairs(pairs.map((pair) => ({ left: pair.baseCol, right: pair.compareCol })))
+  }, [leftTable, rightTable, joinLeftKey, joinRightKey])
+
+  const autoMapJoinColumns = () => {
+    if (!leftTable || !rightTable) return
+    const pairs = suggestPairs(leftTable.columns, rightTable.columns, [joinLeftKey], [joinRightKey])
+    setJoinPairs(pairs.map((pair) => ({ left: pair.baseCol, right: pair.compareCol })))
+    toast.info('Column mapping refreshed', `${pairs.length} pair(s) suggested by header name.`)
+  }
+
+  useEffect(() => {
+    if (!pivotRow && columns[0]) setPivotRow(columns[0])
+    if (!pivotValue && numCols[0]) setPivotValue(numCols[0])
+    if (!pivotCol) setPivotCol(catCols.find((column) => column !== pivotRow) ?? '')
+  }, [columns, numCols, catCols, pivotRow, pivotValue, pivotCol])
+
+  const addCalculatedColumn = () => {
+    const name = formulaName.trim() || `Calculated ${session.formulas.length + 1}`
+    if (!formulaText.trim()) { toast.warning('Formula is empty', 'Write an Excel-style formula first.'); return }
+    const validation = validateFormula(formulaText, columns)
+    if (!validation.ok) { toast.error('Formula has an error', validation.error); return }
+    if (validation.unknown.length) { toast.warning('Unknown column reference', validation.unknown.join(', ')); return }
+    if (columns.includes(name) || session.formulas.some((formula) => formula.name === name)) { toast.warning('Name already used', 'Choose another calculated column name.'); return }
+    addFormulaColumn({ id: newId('formula'), name, formula: formulaText, format: formulaFormat })
+    setFormulaName('')
+    setFormulaText('')
+    toast.success('Calculated column added', `${name} · ${formulaText}`)
+  }
+
+  const buildJoin = () => {
+    if (!leftTable || !rightTable || !joinLeftKey || !joinRightKey) {
+      toast.warning('Choose both tables and keys', 'A join needs a left table, right table and one key column on each side.')
+      return
+    }
+    const result = joinTables({
+      leftRows: leftTable.rows,
+      rightRows: rightTable.rows,
+      leftKey: joinLeftKey,
+      rightKey: joinRightKey,
+      joinType,
+      compareColumns: joinPairs.map((pair) => pair.left),
+      comparePairs: joinPairs,
+      parentSide: joinParent,
+      matchMode: joinMatchMode,
+      tolerance: Math.max(0, Number(joinTolerance) || 0),
+    })
+    setJoinResult(result)
+    toast.success('Join built', `${result.summary.outputRows.toLocaleString()} rows · ${result.summary.matched.toLocaleString()} matched`)
+  }
+
+  const commitJoin = () => {
+    if (!joinResult || !leftTable || !rightTable) return
+    const group: PowerGroup = {
+      name: 'Joined data',
+      rowCount: joinResult.rows.length,
+      rows: joinResult.rows,
+      columns: joinResult.columns,
+      warnings: [`Compared ${leftTable.label} with ${rightTable.label} on ${joinResult.summary.key}. Parent: ${joinResult.summary.parentSide}.`],
+    }
+    const source: PowerSource = {
+      id: newId('join'),
+      fileName: `Join · ${leftTable.label} vs ${rightTable.label}`,
+      format: 'join',
+      origin: 'session',
+      groups: [group],
+      selectedGroups: [group.name],
+    }
+    addPowerSource(source)
+    toast.success('Joined table added', 'Use it in charts, formulas, pivots or export.')
+  }
+
+  const buildPivot = () => {
+    if (!pivotRow) { toast.warning('Choose a row field', 'Pivot needs at least one row field.'); return }
+    const result = pivotTable({ rows: filtered, rowField: pivotRow, columnField: pivotCol || null, valueField: pivotValue || null, agg: pivotAgg })
+    setPivotResult(result)
+    toast.success('Pivot built', `${result.groups.toLocaleString()} row groups`)
+  }
+
+  const commitPivot = () => {
+    if (!pivotResult) return
+    const group: PowerGroup = { name: 'Pivot', rowCount: pivotResult.rows.length, rows: pivotResult.rows, columns: pivotResult.columns }
+    const source: PowerSource = {
+      id: newId('pivot'),
+      fileName: `Pivot · ${pivotResult.rowField}${pivotResult.columnField ? ` × ${pivotResult.columnField}` : ''}`,
+      format: 'pivot',
+      origin: 'session',
+      groups: [group],
+      selectedGroups: [group.name],
+    }
+    addPowerSource(source)
+    toast.success('Pivot added', 'The pivot is now a selectable table.')
+  }
+
+  const buildDuplicateReport = () => {
+    const duplicate = intelligence.duplicateKey
+    if (!duplicate) { toast.info('No duplicate keys', 'The selected columns look unique.'); return }
+    const counts = new Map<string, number>()
+    for (const row of rows) {
+      const key = String(row[duplicate.column] ?? '').trim()
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    const duplicates = [...counts.entries()].filter(([, count]) => count > 1).map(([key, count]) => ({ [duplicate.column]: key, Count: count }))
+    const group: PowerGroup = { name: 'Duplicate keys', rowCount: duplicates.length, rows: duplicates, columns: [duplicate.column, 'Count'], warnings: [`${duplicates.length} key(s) repeat.`] }
+    addPowerSource({ id: newId('dupes'), fileName: `Duplicates · ${duplicate.column}`, format: 'duplicates', origin: 'session', groups: [group], selectedGroups: [group.name] })
+    toast.success('Duplicate report added', `${duplicates.length} repeated key(s)`)
+  }
+
+  const applySuggestion = (suggestion: string) => {
+    if (suggestion.startsWith('Pivot ')) { setTab('pivot'); return }
+    if (suggestion.startsWith('Compare ')) { setTab('compare'); return }
+    if (suggestion.startsWith('Find duplicate ')) { buildDuplicateReport(); setTab('explore'); return }
+    if (suggestion.startsWith('Extract month')) {
+      const dateColumn = intelligence.dateRange?.column ?? columns.find((column) => /date/i.test(column)) ?? ''
+      setFormulaName('Month')
+      setFormulaText(dateColumn ? `TEXT([${dateColumn}], "yyyy-mm")` : 'TEXT([Invoice Date], "yyyy-mm")')
+      setFormulaFormat('text')
+      setTab('formulas')
+      return
+    }
+    if (suggestion.startsWith('Profile ')) { setTab('profile'); return }
+    if (suggestion.startsWith('Add a calculated')) { setTab('formulas'); return }
+    if (suggestion.startsWith('Rank ')) { setTab('explore'); addChart(); return }
+    setTab('explore')
+  }
 
   const exportRows = useMemo(() => {
     return sorted.map((row) => {
@@ -246,11 +464,11 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
       }
     })
     await downloadAnalysisWorkbook(
-      `power-graph.${ext}`,
+      `data-studio.${ext}`,
       [
         {
           name: 'Data',
-          title: 'Power Graph',
+          title: 'Data Studio',
           subtitle: 'Official records plus session overlay — not written back',
           columns: analysisColumns,
           rows: exportRows,
@@ -258,7 +476,7 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
         },
         ...chartSheets,
       ],
-      { title: 'Power Graph', subtitle: `${exportRows.length} rows · official + session overlay` },
+      { title: 'Data Studio', subtitle: `${exportRows.length} rows · official + session overlay` },
     )
   }
 
@@ -284,9 +502,9 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
         return `<h2>${escapeHtml(chart.title)}</h2><ul>${items}</ul>`
       })
       .join('')
-    w.document.write(`<!doctype html><html><head><title>Power Graph</title>
+    w.document.write(`<!doctype html><html><head><title>Data Studio</title>
       <style>body{font:13px/1.4 system-ui,sans-serif;padding:24px;color:#122} table{border-collapse:collapse;width:100%} th,td{border:1px solid #ccd;padding:6px 8px;text-align:left} th{background:#eef3f8}</style>
-      </head><body><h1>Power Graph</h1><p>${exportRows.length} rows · official + session overlay · ${new Date().toISOString().slice(0, 10)}</p>
+      </head><body><h1>Data Studio</h1><p>${exportRows.length} rows · official + session overlay · ${new Date().toISOString().slice(0, 10)}</p>
       ${charts}<h2>Data</h2><table><thead><tr>${heads}</tr></thead><tbody>${body}</tbody></table>
       </body></html>`)
     w.document.close()
@@ -315,8 +533,8 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Power Graph"
-        description="Official invoices and contracts load by default. Custom files overlay this view for the current session and are wiped on sign-out. Official records are never written."
+        title="Data Studio"
+        description="Extract every table, paragraph and key value from any file, then clean, calculate, compare, pivot and chart it. Everything runs locally in this browser."
         actions={
           <>
             {onExit ? (
@@ -331,7 +549,7 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
               label="Actions"
               icon={<Download size={14} />}
               items={[
-                { key: 'csv', label: 'Export CSV', onSelect: () => downloadCSV('power-graph.csv', exportRows), disabled: exportRows.length === 0 },
+                { key: 'csv', label: 'Export CSV', onSelect: () => downloadCSV('data-studio.csv', exportRows), disabled: exportRows.length === 0 },
                 { key: 'xlsx', label: 'Export Excel', onSelect: () => { void exportExcel('xlsx') }, disabled: exportRows.length === 0 },
                 { key: 'xlsm', label: 'Export XLSM', onSelect: () => { void exportExcel('xlsm') }, disabled: exportRows.length === 0 },
                 { key: 'pdf', label: 'Export PDF', onSelect: exportPdf, disabled: exportRows.length === 0 },
@@ -347,7 +565,7 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
         ref={inputRef}
         type="file"
         multiple
-        accept={powerGraphAccept(demo)}
+        accept={STUDIO_ACCEPT}
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) void takeFiles(e.target.files)
@@ -432,6 +650,17 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
                     )
                   })}
                 </div>
+                {official ? null : src.groups.filter((g) => src.selectedGroups.includes(g.name)).map((g) => (
+                  <TableShapeEditor
+                    key={g.name}
+                    group={g}
+                    onApply={(shape) => {
+                      reshapePowerGroupInSession(src.id, g.name, shape)
+                      setJoinResult(null)
+                      toast.success('Table shape applied', `${g.name} · header row ${shape.headerRow === null ? 'none' : shape.headerRow + 1}, data starts row ${shape.dataStart + 1}`)
+                    }}
+                  />
+                ))}
               </GlassCard>
               )
             })}
@@ -444,6 +673,95 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
             </button>
           </div>
 
+          <Tabs tabs={STUDIO_TABS} active={tab} onChange={(id) => setTab(id as typeof tab)} />
+
+          <div key={tab} className="studio-panel-enter">
+          {tab === 'overview' && (
+            <StudioOverview
+              sourceCount={session.sources.length}
+              rowCount={rows.length}
+              columnCount={columns.length}
+              formulaCount={session.formulas.length}
+              intelligence={intelligence}
+              sources={session.sources}
+              onSuggestion={applySuggestion}
+              onFormula={() => setTab('formulas')}
+            />
+          )}
+
+          {tab === 'formulas' && (
+            <StudioFormulas
+              columns={columns}
+              formulas={session.formulas}
+              errors={computed.errors}
+              name={formulaName}
+              setName={setFormulaName}
+              text={formulaText}
+              setText={setFormulaText}
+              format={formulaFormat}
+              setFormat={setFormulaFormat}
+              onAdd={addCalculatedColumn}
+              onRemove={removeFormulaColumn}
+              filter={formulaFilter}
+              setFilter={setFormulaFilter}
+              filterActive={formulaFilterActive}
+              setFilterActive={setFormulaFilterActive}
+              filterError={formulaFilterState.error}
+              visibleRows={filtered.length}
+            />
+          )}
+
+          {tab === 'compare' && (
+            <StudioCompare
+              tables={tableOptions}
+              leftId={joinLeftId}
+              setLeftId={setJoinLeftId}
+              rightId={joinRightId}
+              setRightId={setJoinRightId}
+              leftKey={joinLeftKey}
+              setLeftKey={setJoinLeftKey}
+              rightKey={joinRightKey}
+              setRightKey={setJoinRightKey}
+              joinType={joinType}
+              setJoinType={setJoinType}
+              parentSide={joinParent}
+              setParentSide={setJoinParent}
+              matchMode={joinMatchMode}
+              setMatchMode={setJoinMatchMode}
+              tolerance={joinTolerance}
+              setTolerance={setJoinTolerance}
+              pairs={joinPairs}
+              setPairs={setJoinPairs}
+              onAutoMap={autoMapJoinColumns}
+              result={joinResult}
+              onBuild={buildJoin}
+              onCommit={commitJoin}
+            />
+          )}
+
+          {tab === 'pivot' && (
+            <StudioPivot
+              columns={columns}
+              numericColumns={numCols}
+              rowField={pivotRow}
+              setRowField={setPivotRow}
+              columnField={pivotCol}
+              setColumnField={setPivotCol}
+              valueField={pivotValue}
+              setValueField={setPivotValue}
+              agg={pivotAgg}
+              setAgg={setPivotAgg}
+              result={pivotResult}
+              onBuild={buildPivot}
+              onCommit={commitPivot}
+              filteredRows={filtered.length}
+            />
+          )}
+
+          {tab === 'profile' && <StudioProfile profile={profile} intelligence={intelligence} />}
+
+          {tab === 'explore' && (
+          <>
           <GlassCard className="power-graph pg-chart-board p-0!">
             <div className="pg-chart-board-head">
               <div className="section-title" style={{ marginBottom: 0 }}>Charts</div>
@@ -526,35 +844,23 @@ export default function PowerGraphPage({ onExit }: { onExit?: () => void }) {
             {tableRows.length === 0 ? (
               <EmptyState title="No rows in view" description="Adjust filters or import another file." />
             ) : (
-              <div className="table-scroll scroll-y max-h-[28rem]">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      {shown.map((col) => (
-                        <th key={col} data-col={col}>
-                          <button type="button" className="th-sort" onClick={() => toggleSort(col)}>
-                            {col === FILE_COL ? 'File' : col === SHEET_COL ? 'Sheet' : col}
-                            {session.sortKey === col ? (session.sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
-                          </button>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tableRows.map((row, i) => (
-                      <tr key={i}>
-                        {shown.map((col) => (
-                          <td key={col} data-col={col} className={kindOf(profile, col) === 'text' && String(row[col] ?? '').length > 48 ? 'cell-wrap' : ''}>
-                            {displayCell(row[col], kindOf(profile, col), col)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataGrid
+                title="Current data"
+                columns={shown}
+                rows={tableRows}
+                kindOf={(col) => kindOf(profile, col)}
+                formatCell={(value, kind, col) => displayCell(value, kind, col)}
+                sortKey={session.sortKey}
+                sortDir={session.sortDir as 'asc' | 'desc'}
+                onSort={toggleSort}
+                searchable={false}
+                maxHeight="30rem"
+              />
             )}
           </GlassCard>
+          </>
+          )}
+          </div>
         </>
       )}
     </div>
