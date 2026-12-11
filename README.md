@@ -71,7 +71,7 @@ Built by **Abdul Moiz**.
 │   │   ├── routes/       # import, compare, followups, settings, master, invoices, reports, payment-orders
 │   │   ├── services/     # csv/excel/pdf parsers, import, compare, email, settings, audit
 │   │   └── middleware/   # auth (JWT), error handler
-│   ├── test/            # 204 tests (node:test)
+│   ├── test/            # 210 tests (node:test)
 │   └── .env.example
 └── supabase/
     ├── schema.sql             # tables + RLS (fresh installs)
@@ -81,7 +81,8 @@ Built by **Abdul Moiz**.
     ├── contract_services.sql  # additive: vendor_emails + contract_services
     ├── products.sql           # additive: product catalog + service/invoice links
     ├── invoice_services.sql   # additive: multi-service invoice lines + legacy backfill
-    └── sundry_accruals.sql    # additive: released_via/reference + fy_accrual_overrides
+    ├── sundry_accruals.sql    # additive: released_via/reference + fy_accrual_overrides
+    └── template_libraries.sql # additive: email + payment-order template settings
 ```
 
 ---
@@ -261,6 +262,7 @@ Run in the SQL Editor, in order, skipping scripts already applied:
 5. `supabase/invoice_services.sql` — multi-service invoice lines and a one-row backfill for existing invoices
 6. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass
 7. `supabase/performance_indexes.sql` — invoice date/status and audit-log indexes for reports and the audit trail
-7. `supabase/import_library.sql` — custom import folders/files, checksums, validation records and the private `import-files` bucket
+8. `supabase/import_library.sql` — custom import folders/files, checksums, validation records and the private `import-files` bucket
+9. `supabase/template_libraries.sql` — seeds the email-template list, default PO template and PO serial prefix/pattern
 
 Fresh installs use `schema.sql` + `seed.sql` + `products.sql` + `invoice_services.sql` + `rls-hardening.sql` + `security_hardening.sql` + `import_library.sql`.

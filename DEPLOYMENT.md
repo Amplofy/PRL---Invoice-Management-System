@@ -50,8 +50,9 @@ If the project already has tables from an earlier release, skip `schema.sql` / `
 11. `supabase/performance_indexes.sql` — invoice date/status and audit-log indexes used by reports and the audit trail
 12. `supabase/user-modernization.sql` — login lockout telemetry columns on `users` and finance permission cleanup
 13. `supabase/fix_zero_amounts.sql` — one-off data repair: clears `approved_amount = 0`, restores zero PO amounts from their invoice, and realigns `po_history` (safe to re-run, deletes nothing)
+14. `supabase/template_libraries.sql` — seeds `email_templates`, `po_template_default`, `po_serial_prefix` and `po_serial_pattern` (safe to re-run, never overwrites existing settings)
 
-Before running, take a backup (Supabase Dashboard → Database → Backups, or `pg_dump`). Only `reset.sql` is destructive; the thirteen scripts above are safe.
+Before running, take a backup (Supabase Dashboard → Database → Backups, or `pg_dump`). Only `reset.sql` is destructive; the fourteen scripts above are safe.
 
 Verify afterwards (each query should return the listed objects):
 
