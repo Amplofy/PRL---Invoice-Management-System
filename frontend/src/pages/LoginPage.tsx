@@ -47,7 +47,7 @@ const CAPABILITIES: Array<{ icon: ComponentType<{ size?: number }>; title: strin
   },
   {
     icon: Crosshair,
-    title: 'Delta Analyst',
+    title: 'Data Studio',
     text: 'Drop two files and compare them in the browser — a demo session never uploads your files.',
   },
 ]
@@ -121,7 +121,7 @@ function AuthPanel() {
     enterDemo()
     try {
       await refresh()
-      toast.success('Demo session started', 'Simulated data plus a local Delta Analyst — your files stay in this browser')
+      toast.success('Demo session started', 'Simulated data plus a local Data Studio — your files stay in this browser')
       navigate('/control-tower', { replace: true })
     } catch (err) {
       exitDemo()
@@ -233,7 +233,7 @@ function AuthPanel() {
           )}
         </button>
         <p className="mt-3 text-center text-[0.7rem] leading-relaxed text-[var(--text-muted)]">
-          Sample invoices with simulated actions. Delta Analyst compares your own files locally — nothing is uploaded.
+          Sample invoices with simulated actions. Data Studio extracts and analyses your own files locally — nothing is uploaded.
         </p>
       </div>
 

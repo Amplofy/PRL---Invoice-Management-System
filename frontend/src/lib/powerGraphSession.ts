@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { parseLocalGroups } from './importParser'
 import { isDemoMode } from './supabase'
-import { apiUpload } from './api'
+import { extractAnyFile } from './universalExtract'
 import {
   acceptList,
   capRows,
@@ -11,9 +10,8 @@ import {
   OFFICIAL_INVOICE_VISIBLE,
   OFFICIAL_SOURCE_ID,
   officialRecordsSource,
-  parseJsonGroups,
-  parseTsvGroups,
   pickBestGroup,
+  reshapePowerGroup,
   SHEET_COL,
   suggestCharts,
   workingSet,
@@ -22,6 +20,8 @@ import {
   type PowerSource,
 } from './powerGraphEngine'
 import { profileFile } from './deltaEngine'
+import type { FormulaColumnDef } from './formulaEngine'
+import type { TableShape } from './tableShape'
 
 const STORAGE_KEY = 'prl-eoms-power-graph'
 const MAX_PERSIST = 1_800_000
@@ -34,6 +34,7 @@ export interface PowerSession {
   sortDir: 'asc' | 'desc'
   query: string
   officialSelected: string[]
+  formulas: FormulaColumnDef[]
 }
 
 const empty = (): PowerSession => ({
@@ -44,6 +45,7 @@ const empty = (): PowerSession => ({
   sortDir: 'desc',
   query: '',
   officialSelected: ['Invoices'],
+  formulas: [],
 })
 
 let custom: PowerSession = load()
@@ -67,6 +69,9 @@ function load(): PowerSession {
       sortDir: parsed.sortDir === 'asc' ? 'asc' : 'desc',
       query: typeof parsed.query === 'string' ? parsed.query : '',
       officialSelected: Array.isArray(parsed.officialSelected) ? parsed.officialSelected : ['Invoices'],
+      formulas: Array.isArray(parsed.formulas)
+        ? parsed.formulas.filter((formula): formula is FormulaColumnDef => Boolean(formula && typeof formula.id === 'string' && typeof formula.name === 'string' && typeof formula.formula === 'string'))
+        : [],
     }
   } catch {
     return empty()
@@ -77,7 +82,15 @@ function persist() {
   try {
     const payload: PowerSession = {
       ...custom,
-      sources: custom.sources.filter((s) => s.origin === 'session'),
+      sources: custom.sources
+        .filter((s) => s.origin === 'session')
+        .map((source) => ({
+          ...source,
+          groups: source.groups.map((group) => {
+            const { rawRows: _rawRows, ...rest } = group
+            return rest
+          }),
+        })),
     }
     const raw = JSON.stringify(payload)
     if (raw.length > MAX_PERSIST) {
@@ -134,6 +147,7 @@ export function clearPowerGraphSession() {
     officialSelected,
     charts: autoChartsFor(live),
     visibleCols: defaultVisible(workingSet(live).columns),
+    formulas: [],
   }
   try {
     sessionStorage.removeItem(STORAGE_KEY)
@@ -178,6 +192,23 @@ function withVisible(next: PowerSession, sources: PowerSource[]): PowerSession {
   return { ...next, visibleCols: keep.length ? keep : defaultVisible(columns) }
 }
 
+export function reshapePowerGroupInSession(sourceId: string, groupName: string, shape: TableShape) {
+  const next = {
+    ...custom,
+    sources: custom.sources.map((source) =>
+      source.id === sourceId
+        ? { ...source, groups: source.groups.map((group) => group.name === groupName ? reshapePowerGroup(group, shape) : group) }
+        : source,
+    ),
+  }
+  const sources = [
+    ...(officialLive ? [{ ...officialLive, selectedGroups: next.officialSelected }] : []),
+    ...next.sources,
+  ]
+  custom = withVisible(next, sources)
+  emit()
+}
+
 export function setOfficialRecords(invoices: Record<string, unknown>[], contracts: Record<string, unknown>[]) {
   officialLive = officialRecordsSource(invoices, contracts)
   const available = new Set(officialLive.groups.map((g) => g.name))
@@ -198,7 +229,6 @@ export function setOfficialRecords(invoices: Record<string, unknown>[], contract
 }
 
 export async function ingestPowerGraphFiles(files: File[]): Promise<{ added: number; labels: string[]; errors: string[] }> {
-  const demo = isDemoMode()
   const labels: string[] = []
   const errors: string[] = []
   let added = 0
@@ -207,28 +237,9 @@ export async function ingestPowerGraphFiles(files: File[]): Promise<{ added: num
 
   for (const file of files) {
     try {
-      const lower = file.name.toLowerCase()
-      let groups: PowerGroup[]
-      let format = 'xlsx'
-      if (lower.endsWith('.json')) {
-        groups = parseJsonGroups(await file.text(), file.name.replace(/\.[^.]+$/, '') || 'JSON')
-        format = 'json'
-      } else if (lower.endsWith('.tsv')) {
-        groups = parseTsvGroups(await file.text(), file.name.replace(/\.[^.]+$/, '') || 'TSV')
-        format = 'tsv'
-      } else if (lower.endsWith('.pdf')) {
-        if (demo) throw new Error('PDF needs a signed-in session. Drop CSV, XLSX or JSON locally.')
-        const form = new FormData()
-        form.append('file', file)
-        const parsed = await apiUpload<{ fileName: string; format: string; groups: PowerGroup[] }>('/api/compare/parse', form)
-        groups = normalizeGroups(parsed.groups ?? [])
-        format = parsed.format || 'pdf'
-      } else {
-        const parsed = await parseLocalGroups(file)
-        groups = normalizeGroups(parsed.groups)
-        format = parsed.format
-      }
-      groups = normalizeGroups(groups)
+      const extracted = await extractAnyFile(file)
+      const groups = normalizeGroups(extracted.groups)
+      const format = extracted.format
       const best = pickBestGroup(groups)
       if (!best) throw new Error(`No readable rows in ${file.name}`)
       nextSources.push({
@@ -265,6 +276,32 @@ export async function ingestPowerGraphFiles(files: File[]): Promise<{ added: num
   }
   if (added === 0 && errors[0]) throw new Error(errors.join(' · '))
   return { added, labels, errors }
+}
+
+export function addPowerSource(source: PowerSource) {
+  const existing = custom.sources.filter((item) => item.id !== source.id)
+  const sources = [...existing, source]
+  const composedList = [
+    ...(officialLive ? [{ ...officialLive, selectedGroups: custom.officialSelected }] : []),
+    ...sources,
+  ]
+  let next: PowerSession = { ...custom, sources }
+  if (next.charts.length === 0) next = { ...next, charts: autoChartsFor(composedList) }
+  next = withVisible(next, composedList)
+  setCustom(next)
+}
+
+export function addFormulaColumn(formula: FormulaColumnDef) {
+  const existing = custom.formulas.filter((item) => item.id !== formula.id)
+  setCustom({ ...custom, formulas: [...existing, formula] })
+}
+
+export function updateFormulaColumn(id: string, patch: Partial<FormulaColumnDef>) {
+  setCustom({ ...custom, formulas: custom.formulas.map((formula) => (formula.id === id ? { ...formula, ...patch } : formula)) })
+}
+
+export function removeFormulaColumn(id: string) {
+  setCustom({ ...custom, formulas: custom.formulas.filter((formula) => formula.id !== id) })
 }
 
 export function removePowerSource(id: string) {

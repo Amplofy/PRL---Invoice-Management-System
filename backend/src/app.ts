@@ -7,6 +7,7 @@ import { rateLimit } from './middleware/rateLimit.js'
 import { importRouter } from './routes/import.js'
 import { compareRouter } from './routes/compare.js'
 import { followupsRouter } from './routes/followups.js'
+import { emailTemplatesRouter } from './routes/emailTemplates.js'
 import { settingsRouter } from './routes/settings.js'
 import { masterRouter } from './routes/master.js'
 import { invoicesRouter } from './routes/invoices.js'
@@ -15,6 +16,7 @@ import { paymentOrdersRouter } from './routes/paymentOrders.js'
 import { fyLockRouter } from './routes/fyLock.js'
 import { authRouter } from './routes/auth.js'
 import { masterAccessRouter } from './routes/masterAccess.js'
+import { checkSchema } from './services/schemaHealth.js'
 import { withRequestContext } from './services/requestContext.js'
 
 export const app = express()
@@ -63,11 +65,28 @@ app.get('/api/health', async (_req, res) => {
   }
 })
 
+app.get('/api/health/schema', async (_req, res) => {
+  try {
+    const schema = await checkSchema()
+    res.status(schema.ok ? 200 : 503).json({ service: 'prl-eoms-backend', ...schema })
+  } catch (err) {
+    console.error('[health:schema] check failed', err)
+    res.status(503).json({
+      ok: false,
+      service: 'prl-eoms-backend',
+      error: 'Schema check failed',
+      missing: [],
+      unknown: [],
+    })
+  }
+})
+
 app.use('/api/auth', authRouter)
 app.use('/api', masterAccessRouter)
 app.use('/api/import', rateLimit({ windowMs: 60_000, max: 30, keyPrefix: 'import' }), importRouter)
 app.use('/api/compare', rateLimit({ windowMs: 60_000, max: 30, keyPrefix: 'compare' }), compareRouter)
 app.use('/api/followups', followupsRouter)
+app.use('/api/email-templates', emailTemplatesRouter)
 app.use('/api/settings', settingsRouter)
 app.use('/api/fy-lock', fyLockRouter)
 app.use('/api', masterRouter)

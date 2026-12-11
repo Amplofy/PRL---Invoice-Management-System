@@ -22,7 +22,7 @@ const TONE_BG: Record<NonNullable<SummaryCardItem['tone']>, string> = {
  */
 export default function SummaryCards({ items }: { items: SummaryCardItem[] }) {
   return (
-    <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))' }}>
+    <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}>
       {items.map((item) => (
         <div key={item.label} className="glass flex items-center gap-3 p-3.5">
           {item.icon && (

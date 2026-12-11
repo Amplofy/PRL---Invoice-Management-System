@@ -4,6 +4,7 @@ import { authRequired, requirePermission } from '../middleware/auth.js'
 import { audit } from '../services/auditService.js'
 import { LOCKED_FY_MESSAGE, fiscalBoundsIso, invoiceBudgetDate, invoiceBudgetFy, writeBlocked, writeBlockedForPayment } from '../services/fyLock.js'
 import type { AuthUser } from '../types/index.js'
+import { buildPoSerial } from '../services/poSerial.js'
 import { invoiceApprovedAmount, PO_STATUS } from '../services/poFinance.js'
 import { normalizeContractEmbed } from '../services/embed.js'
 import { logDbError, publicDbError } from '../services/dbErrors.js'
@@ -569,7 +570,7 @@ async function createPo(
     .eq('invoice_id', invoiceId)
     .limit(1)
   if ((existing ?? []).length) return { po: existing![0], created: false }
-  const serial = `PO-${Date.now()}`
+  const serial = await buildPoSerial()
   const { data: invoice } = await supabase
     .from('invoices')
     .select('id, invoice_no, amount, approved_amount')

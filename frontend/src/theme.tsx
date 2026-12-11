@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 export type ThemeId = 'default' | 'midnight' | 'aurora' | 'sunset' | 'ocean' | 'matrix' | 'graphite' | 'prl'
 export type Mode = 'dark' | 'light'
@@ -28,18 +28,27 @@ function readStorage<T extends string>(key: string, fallback: T): T {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<Mode>(() => readStorage<Mode>(MODE_KEY, 'light'))
   const [theme, setThemeState] = useState<ThemeId>(() => readStorage<ThemeId>(THEME_KEY, 'prl'))
+  const mounted = useRef(false)
 
   useEffect(() => {
-    const root = document.documentElement
-    root.setAttribute('data-mode', mode)
-    root.setAttribute('data-theme', theme)
-    root.style.colorScheme = mode
-    try {
-      window.localStorage.setItem(MODE_KEY, mode)
-      window.localStorage.setItem(THEME_KEY, theme)
-    } catch {
-      // ignore storage errors
+    const apply = () => {
+      const root = document.documentElement
+      root.setAttribute('data-mode', mode)
+      root.setAttribute('data-theme', theme)
+      root.style.colorScheme = mode
+      try {
+        window.localStorage.setItem(MODE_KEY, mode)
+        window.localStorage.setItem(THEME_KEY, theme)
+      } catch {
+        // ignore storage errors
+      }
     }
+    const firstPaint = !mounted.current
+    mounted.current = true
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const transition = (document as Document & { startViewTransition?: (callback: () => void) => void }).startViewTransition
+    if (!firstPaint && !reduceMotion && transition) transition.call(document, apply)
+    else apply()
   }, [mode, theme])
 
   const setMode = useCallback((m: Mode) => setModeState(m), [])

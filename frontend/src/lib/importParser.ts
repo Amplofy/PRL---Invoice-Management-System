@@ -1,5 +1,6 @@
 import type { Worksheet } from 'exceljs'
 import type { LocalPdfDocument, LocalPdfGroup } from './pdfLocal'
+import type { TableShape } from './tableShape'
 export type { LocalPdfDocument } from './pdfLocal'
 
 
@@ -20,8 +21,11 @@ export interface LocalParsedGroup {
   rowCount: number
   rows: Record<string, unknown>[]
   columns: string[]
+  rawRows?: unknown[][]
+  shape?: TableShape
+  defaultShape?: TableShape
   warnings?: string[]
-  source?: 'table' | 'text' | 'ocr' | 'lines' | 'empty' | 'sheet' | 'csv'
+  source?: 'table' | 'text' | 'ocr' | 'lines' | 'empty' | 'sheet' | 'csv' | 'docx' | 'html' | 'json' | 'tsv' | 'md' | 'pdf'
   confidence?: number
   pageNumber?: number
   tableNumber?: number
@@ -180,22 +184,60 @@ export function parseCsvMatrix(text: string): string[][] {
   return rows
 }
 
+const DATE_CELL = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T].*)?$/
+
+function cellText(cell: unknown): string {
+  return String(cell ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function looksNumericCell(value: string): boolean {
+  return /^[-(]?\s*(?:rs\.?|pkr|usd|inr)?\s*[\d,]+(?:\.\d+)?\s*\)?$/i.test(value)
+}
+
+function looksDateCell(value: string): boolean {
+  return DATE_CELL.test(value) || !Number.isNaN(Date.parse(value)) && /[-/]/.test(value)
+}
+
+/**
+ * Score rows by header evidence rather than raw cell count. A header row has
+ * mostly short text cells and few numbers; data rows are the opposite.
+ */
 export function detectHeaderRow(matrix: unknown[][], aliasSet: Set<string>): number {
-  const scan = Math.min(10, matrix.length)
+  const scan = Math.min(12, matrix.length)
   let bestIdx = 0
-  let bestScore = -1
+  let bestScore = Number.NEGATIVE_INFINITY
   for (let r = 0; r < scan; r++) {
     const row = matrix[r] ?? []
-    let nonEmpty = 0
+    const values = row.map(cellText).filter(Boolean)
+    if (values.length < 2) continue
     let aliasHits = 0
-    for (const cell of row) {
-      const s = String(cell ?? '').trim()
-      if (!s) continue
-      nonEmpty++
-      const norm = s.toLowerCase().replace(/[^a-z0-9]/g, '')
+    let textCells = 0
+    let numericCells = 0
+    let dateCells = 0
+    let shortCells = 0
+    for (const value of values) {
+      const norm = value.toLowerCase().replace(/[^a-z0-9]/g, '')
       if (aliasSet.has(norm)) aliasHits++
+      else if ([...aliasSet].some((alias) => alias.length >= 4 && norm.includes(alias))) aliasHits += 0.5
+      if (looksNumericCell(value)) numericCells++
+      else if (looksDateCell(value)) dateCells++
+      else textCells++
+      if (value.length <= 32) shortCells++
     }
-    const score = aliasHits * 10 + nonEmpty / Math.max(1, row.length)
+    const textRatio = textCells / values.length
+    const numericPenalty = (numericCells + dateCells) / values.length
+    const fill = values.length / Math.max(1, row.length)
+    const next = matrix[r + 1] ?? []
+    const nextValues = next.map(cellText).filter(Boolean)
+    const nextNumeric = nextValues.filter((value) => looksNumericCell(value) || looksDateCell(value)).length
+    const contrast = nextValues.length ? nextNumeric / nextValues.length - numericPenalty : 0
+    const score =
+      aliasHits * 12 +
+      textRatio * 5 +
+      fill * 2 +
+      (shortCells / values.length) * 1.5 +
+      contrast * 3 -
+      numericPenalty * 8
     if (score > bestScore) {
       bestScore = score
       bestIdx = r
@@ -257,9 +299,9 @@ export function dataRows(matrix: unknown[][], headerRowIdx: number): Record<stri
 }
 
 /** Browser-side CSV/XLSX/XLS parse used by demo mode (files never leave the device). */
-export async function parseLocalGroups(file: File): Promise<{
+export async function parseLocalGroups(file: File, onProgress?: (progress: import('./ocr').OcrProgress) => void): Promise<{
   fileName: string
-  format: 'csv' | 'xlsx' | 'pdf'
+  format: 'csv' | 'xlsx' | 'pdf' | 'image'
   groups: LocalPdfGroup[] | LocalParsedGroup[]
   document?: LocalPdfDocument
 }> {
@@ -267,7 +309,11 @@ export async function parseLocalGroups(file: File): Promise<{
   const lower = name.toLowerCase()
   if (lower.endsWith('.pdf')) {
     const { parseLocalPdf } = await import('./pdfLocal')
-    return parseLocalPdf(file)
+    return parseLocalPdf(file, onProgress)
+  }
+  if (/\.(?:png|jpe?g|webp|bmp|tiff?)$/i.test(lower) || file.type.startsWith('image/')) {
+    const { parseLocalImage } = await import('./pdfLocal')
+    return parseLocalImage(file, onProgress)
   }
   const wb = await readWorkbook(file)
   const groups = wb.sheets
@@ -295,4 +341,34 @@ export async function parseLocalGroups(file: File): Promise<{
     format: lower.endsWith('.csv') ? 'csv' : 'xlsx',
     groups,
   }
+}
+
+/** Convert OCR/page groups into the matrix workbook shape the mapping wizard uses. */
+export function workbookFromGroups(result: {
+  groups: Array<{ name: string; rows: Record<string, unknown>[]; columns: string[]; warnings?: string[]; truncated?: boolean }>
+}): ParsedWorkbook {
+  const sheets: ParsedSheet[] = result.groups
+    .filter((group) => group.rows.length > 0)
+    .map((group) => {
+      const columns = group.columns.length ? group.columns : Object.keys(group.rows[0] ?? {})
+      return {
+        name: group.name,
+        rowCount: group.rows.length,
+        matrix: [columns, ...group.rows.map((row) => columns.map((column) => row[column] ?? ''))],
+        hiddenCols: [],
+        truncated: group.truncated,
+      }
+    })
+  if (sheets.length === 0) throw new Error('No readable rows were found in the file.')
+  return { sheets }
+}
+
+export async function readImportWorkbook(
+  file: File,
+  onProgress?: (progress: import('./ocr').OcrProgress) => void,
+): Promise<ParsedWorkbook> {
+  if (/\.(?:pdf|png|jpe?g|webp|bmp|tiff?)$/i.test(file.name) || file.type === 'application/pdf' || file.type.startsWith('image/')) {
+    return workbookFromGroups(await parseLocalGroups(file, onProgress))
+  }
+  return readWorkbook(file)
 }

@@ -114,7 +114,11 @@ insert into public.app_settings (key, value) values
   ('require_second_approval', 'false'),
   ('po_auto_generate', 'true'),
   ('notify_on_submit', 'true'),
-  ('fy_accrual_overrides', '[]')
+  ('fy_accrual_overrides', '[]'),
+  ('email_templates', '[]'),
+  ('po_template_default', 'standard'),
+  ('po_serial_prefix', 'PO-'),
+  ('po_serial_pattern', '{prefix}{timestamp}')
 on conflict (key) do nothing;
 
 -- -------------------------------------------------------------

@@ -30,7 +30,7 @@ settingsRouter.put('/', authRequired, requireRole('admin'), async (req, res, nex
     let updated = 0
     for (const entry of entries) {
       if (!entry?.key || entry.key === 'fy_lock_password') continue
-      await upsertSetting(entry.key, String(entry.value ?? '').slice(0, 20_000))
+      await upsertSetting(entry.key, String(entry.value ?? '').slice(0, 200_000))
       updated++
     }
     await audit('Update', 'Settings', 'app_settings', `Updated ${updated} application settings`)

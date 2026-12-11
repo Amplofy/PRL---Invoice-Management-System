@@ -41,18 +41,28 @@ If the project already has tables from an earlier release, skip `schema.sql` / `
 2. `supabase/contract_services.sql` — `vendor_emails` + `contract_services` tables, `contracts.status` constraint, back-filled from existing vendors/contracts
 3. `supabase/sundry_accruals.sql` — `released_via` / `release_reference` + `fy_accrual_overrides`
 4. `supabase/service_locations.sql` — `service_matrix.locations` + `invoices.location`, with default locations for the seeded services
-5. `supabase/import_batches.sql` — `import_batches` table for the admin import-approval workflow (skip if it already exists)
-6. `supabase/rls-hardening.sql` — enables RLS on every table, including the new ones (safe to re-run)
-7. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass (safe to re-run)
-8. `supabase/fix_zero_amounts.sql` — one-off data repair: clears `approved_amount = 0`, restores zero PO amounts from their invoice, and realigns `po_history` (safe to re-run, deletes nothing)
+5. `supabase/products.sql` — `products` catalog plus `product_id` on `service_matrix`, `contract_services` and `invoices`
+6. `supabase/invoice_services.sql` — `invoice_services` table and a one-row back-fill for existing single-service invoices
+7. `supabase/import_batches.sql` — `import_batches` table for the admin import-approval workflow (skip if it already exists)
+8. `supabase/import_library.sql` — `import_folders`, `import_files` and the private `import-files` Storage bucket
+9. `supabase/rls-hardening.sql` — enables RLS on every table, including the new ones (safe to re-run)
+10. `supabase/security_hardening.sql` — dual-approval columns, `audit.view`, workflow settings, permission back-fill, and a final RLS/revoke pass (safe to re-run)
+11. `supabase/performance_indexes.sql` — invoice date/status and audit-log indexes used by reports and the audit trail
+12. `supabase/user-modernization.sql` — login lockout telemetry columns on `users` and finance permission cleanup
+13. `supabase/fix_zero_amounts.sql` — one-off data repair: clears `approved_amount = 0`, restores zero PO amounts from their invoice, and realigns `po_history` (safe to re-run, deletes nothing)
+14. `supabase/template_libraries.sql` — seeds `email_templates`, `po_template_default`, `po_serial_prefix` and `po_serial_pattern` (safe to re-run, never overwrites existing settings)
 
-Before running, take a backup (Supabase Dashboard → Database → Backups, or `pg_dump`). Only `reset.sql` is destructive; the eight scripts above are safe.
+Before running, take a backup (Supabase Dashboard → Database → Backups, or `pg_dump`). Only `reset.sql` is destructive; the fourteen scripts above are safe.
 
 Verify afterwards (each query should return the listed objects):
 
 ```sql
 -- tables
-select 'import_batches' as object, to_regclass('public.import_batches') is not null as present
+select 'products' as object, to_regclass('public.products') is not null as present
+union all select 'invoice_services',  to_regclass('public.invoice_services') is not null
+union all select 'import_batches',    to_regclass('public.import_batches') is not null
+union all select 'import_folders',    to_regclass('public.import_folders') is not null
+union all select 'import_files',      to_regclass('public.import_files') is not null
 union all select 'vendor_emails',     to_regclass('public.vendor_emails') is not null
 union all select 'contract_services', to_regclass('public.contract_services') is not null
 union all select 'po_history',        to_regclass('public.po_history') is not null;
@@ -61,8 +71,10 @@ union all select 'po_history',        to_regclass('public.po_history') is not nu
 select table_name, column_name
 from information_schema.columns
 where table_schema = 'public' and (
-  (table_name = 'invoices' and column_name in ('location','service_from','service_to','first_approved_by','second_approved_by')) or
-  (table_name = 'service_matrix' and column_name = 'locations') or
+  (table_name = 'invoices' and column_name in ('location','service_from','service_to','product_id','first_approved_by','second_approved_by')) or
+  (table_name = 'service_matrix' and column_name in ('locations','product_id')) or
+  (table_name = 'contract_services' and column_name = 'product_id') or
+  (table_name = 'users' and column_name in ('failed_login_count','locked_until')) or
   (table_name = 'po_versions' and column_name in ('status','amount','released_via','release_reference'))
 )
 order by 1, 2;
@@ -76,7 +88,9 @@ select
   (select count(*) from public.po_versions where amount = 0) as zero_po_amounts;
 ```
 
-Then redeploy backend and frontend from branch `260903-feat-finance-po-paid`.
+The API also exposes `GET /api/health/schema`. It returns `200` when every required object is present and `503` with the missing objects plus their migration files otherwise.
+
+Then redeploy the backend and frontend from `main`.
 
 ## 2. Render (backend API)
 

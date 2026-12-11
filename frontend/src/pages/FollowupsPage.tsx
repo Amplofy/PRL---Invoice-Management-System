@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, Fragment } from 'react'
-import { Mail, Send, Truck, Layers } from 'lucide-react'
+import { FileText, Mail, Send, Truck, Layers } from 'lucide-react'
 import { apiGet, apiPost } from '../lib/api'
 import { Field, Select } from '../components/ui/Field'
-import { templatesFor, templateById } from '../lib/emailTemplates'
+import { templatesFor, templateById, type EmailTemplate } from '../lib/emailTemplates'
 import { dispatchDrafts, draftFits, type BulkMode } from '../lib/mailer'
 import { buildFollowupPlan } from '../lib/mailCompose'
+import { loadEmailTemplates } from '../lib/emailTemplateStore'
+import EmailTemplateManager from '../components/mail/EmailTemplateManager'
 import { calendarDateAtNoon, civilDayDiff, todayCalendarYmd } from '../lib/calendarDate'
 import { formatMoney, formatDate } from '../lib/format'
 import { useToast } from '../components/ui/Toast'
@@ -75,8 +77,14 @@ export default function FollowupsPage() {
   const [result, setResult] = useState<{ sent: string[]; failed: Array<{ invoiceId: string; reason: string }> } | null>(null)
   const [delivery, setDelivery] = useState<'outlook' | 'service'>('outlook')
   const [templateId, setTemplateId] = useState('followup-standard')
+  const [customTemplates, setCustomTemplates] = useState<EmailTemplate[]>([])
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false)
   const [department, setDepartment] = useState('Finance')
   const [bulkMode, setBulkMode] = useState<BulkMode>('combined')
+  const [subjectDraft, setSubjectDraft] = useState('')
+  const [bodyDraft, setBodyDraft] = useState('')
+  const [cc, setCc] = useState('')
+  const [bcc, setBcc] = useState('')
   const [serviceConfigured, setServiceConfigured] = useState(false)
   const [progress, setProgress] = useState('')
   const [sortBy, setSortBy] = useState('invoiceDate')
@@ -114,6 +122,17 @@ export default function FollowupsPage() {
       .then((s) => setServiceConfigured(Boolean(s.serviceConfigured)))
       .catch(() => setServiceConfigured(false))
   }, [])
+
+  useEffect(() => {
+    loadEmailTemplates()
+      .then(setCustomTemplates)
+      .catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (templateById(templateId, customTemplates)) return
+    setTemplateId('followup-standard')
+  }, [customTemplates, templateId])
 
   useEffect(() => {
     load()
@@ -255,9 +274,34 @@ export default function FollowupsPage() {
     [pending, selected],
   )
 
+  const recipientList = (value: string): string[] =>
+    value.split(/[,;\n]/).map((item) => item.trim()).filter(Boolean)
+
+  const templatePlan = useMemo(
+    () => buildFollowupPlan(selectedRows, templateId, department, bulkMode, { templates: customTemplates }),
+    [selectedRows, templateId, department, bulkMode, customTemplates],
+  )
+
+  useEffect(() => {
+    if (!confirmOpen) return
+    const draft = templatePlan.drafts[0]
+    setSubjectDraft(draft?.subject ?? '')
+    setBodyDraft(draft?.body ?? '')
+  }, [confirmOpen, templateId, department, customTemplates, templatePlan])
+
+  const composeOptions = useMemo(
+    () => ({
+      templates: customTemplates,
+      override: { subject: subjectDraft, body: bodyDraft },
+      cc: recipientList(cc),
+      bcc: recipientList(bcc),
+    }),
+    [customTemplates, subjectDraft, bodyDraft, cc, bcc],
+  )
+
   const followupPlan = useMemo(
-    () => buildFollowupPlan(selectedRows, templateId, department, bulkMode),
-    [selectedRows, templateId, department, bulkMode],
+    () => buildFollowupPlan(selectedRows, templateId, department, bulkMode, composeOptions),
+    [selectedRows, templateId, department, bulkMode, composeOptions],
   )
 
   const previewDraft = followupPlan.drafts[0]
@@ -280,7 +324,7 @@ export default function FollowupsPage() {
       }
       const composed: Record<string, { subject: string; body: string }> = {}
       for (const row of rows) {
-        const plan = buildFollowupPlan([row], templateId, department, 'individual')
+        const plan = buildFollowupPlan([row], templateId, department, 'individual', composeOptions)
         const draft = plan.drafts[0]
         if (draft) composed[row.invoiceId] = { subject: draft.subject, body: draft.body }
       }
@@ -315,13 +359,18 @@ export default function FollowupsPage() {
         title="Surveyor Follow-ups"
         description="Send one-click pending-invoice reminders to surveyor email addresses."
         actions={
-          <Button
-            variant="primary"
-            disabled={selected.size === 0}
-            onClick={() => setConfirmOpen(true)}
-          >
-            <Send size={15} /> Send follow-ups ({selected.size})
-          </Button>
+          <>
+            <Button variant="ghost" onClick={() => setTemplateManagerOpen(true)}>
+              <FileText size={15} /> Templates
+            </Button>
+            <Button
+              variant="primary"
+              disabled={selected.size === 0}
+              onClick={() => setConfirmOpen(true)}
+            >
+              <Send size={15} /> Send follow-ups ({selected.size})
+            </Button>
+          </>
         }
       />
 
@@ -533,10 +582,10 @@ export default function FollowupsPage() {
                 Service send
               </button>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto]">
               <Field label="Template">
                 <Select className="input" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
-                  {templatesFor('followup').map((t) => (
+                  {templatesFor('followup', customTemplates).map((t) => (
                     <option key={t.id} value={t.id}>{t.label}</option>
                   ))}
                 </Select>
@@ -544,7 +593,26 @@ export default function FollowupsPage() {
               <Field label="Department">
                 <input className="input" value={department} onChange={(e) => setDepartment(e.target.value)} />
               </Field>
+              <div className="flex items-end">
+                <Button variant="ghost" onClick={() => setTemplateManagerOpen(true)}>
+                  <FileText size={15} /> Manage
+                </Button>
+              </div>
             </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="CC" hint="Comma-separated. Applied to every draft.">
+                <input className="input" value={cc} onChange={(e) => setCc(e.target.value)} placeholder="finance@prl.com.pk" />
+              </Field>
+              <Field label="BCC" hint="Comma-separated. Combined mode already BCCs all surveyors.">
+                <input className="input" value={bcc} onChange={(e) => setBcc(e.target.value)} placeholder="records@prl.com.pk" />
+              </Field>
+            </div>
+            <Field label="Subject">
+              <input className="input" value={subjectDraft} onChange={(e) => setSubjectDraft(e.target.value)} />
+            </Field>
+            <Field label="Message" hint="Edit before sending. Merge tokens are already filled from the selected invoices.">
+              <textarea className="input min-h-[12rem] font-mono text-xs" value={bodyDraft} onChange={(e) => setBodyDraft(e.target.value)} />
+            </Field>
             <Field label="Bulk layout">
               <Select className="input" value={bulkMode} onChange={(e) => setBulkMode(e.target.value as BulkMode)}>
                 <option value="combined">Combined — one message, all surveyors in BCC</option>
@@ -568,7 +636,7 @@ export default function FollowupsPage() {
             </div>
             {previewDraft && (
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
-                <div className="font-semibold text-[var(--text)]">{previewDraft.subject || templateById(templateId)?.label}</div>
+                <div className="font-semibold text-[var(--text)]">{previewDraft.subject || templateById(templateId, customTemplates)?.label}</div>
                 <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-sans text-[var(--text-dim)]">{previewDraft.body}</pre>
               </div>
             )}
@@ -592,6 +660,14 @@ export default function FollowupsPage() {
           </div>
         )}
       </Modal>
+
+      <EmailTemplateManager
+        open={templateManagerOpen}
+        onClose={() => setTemplateManagerOpen(false)}
+        templates={customTemplates}
+        onSaved={setCustomTemplates}
+        initialKind="followup"
+      />
     </div>
   )
 }

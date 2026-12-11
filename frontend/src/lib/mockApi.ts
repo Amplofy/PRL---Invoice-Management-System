@@ -208,7 +208,7 @@ const permissions: Permission[] = PERMISSION_IDS.map((id) => {
     'contract.delete': ['Delete Contracts', 'Contracts'],
     'vendor.manage': ['Manage Vendors', 'Contracts'],
     'import.data': ['Import Data', 'Data'],
-    'delta.data': ['Delta Analyst', 'Data'],
+    'delta.data': ['Data Studio', 'Data'],
     'followup.send': ['Send Follow-up Emails', 'Data'],
     'reports.view': ['View Reports', 'Reports'],
     'users.manage': ['Manage Users', 'Administration'],
@@ -409,7 +409,9 @@ const costElements: CostRow[] = [
   { code: 'MISC', name: 'Miscellaneous' },
 ]
 
-const settings: Setting[] = [
+const SETTINGS_STORAGE_KEY = 'prl-eoms-mock-settings'
+
+const DEFAULT_SETTINGS: Setting[] = [
   { key: 'followup_template', value: 'Dear {{vendorName}},\n\nThis is a courteous reminder that the following invoice(s) against contract {{contractNo}} are currently pending with Pakistan Refinery Limited:\n\n{{invoiceList}}\n\nWe would appreciate your prompt attention so that processing may continue. Please do not hesitate to contact us should you require any clarification.\n\nKind regards,\nPRL Finance Department' },
   { key: 'discrepancy_template', value: 'Dear {{vendorName}},\n\nDuring reconciliation of {{baseFileName}} against {{compareFileName}}, the following discrepancy was identified for key {{keyValue}}:\n\n{{discrepancyList}}\n\nWe request you to review and confirm the correct figures at your earliest convenience.\n\nKind regards,\nPRL Finance Department' },
   { key: 'maximum_invoice_amount', value: '2500000' },
@@ -426,8 +428,58 @@ const settings: Setting[] = [
   { key: 'notify_on_submit', value: 'true' },
 ]
 
+function loadSettings(): Setting[] {
+  const merged = DEFAULT_SETTINGS.map((setting) => ({ ...setting }))
+  if (typeof localStorage === 'undefined') return merged
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY)
+    const stored = raw ? JSON.parse(raw) as unknown : null
+    if (!Array.isArray(stored)) return merged
+    for (const entry of stored) {
+      if (!entry || typeof entry !== 'object') continue
+      const row = entry as Setting
+      if (typeof row.key !== 'string' || typeof row.value !== 'string') continue
+      const existing = merged.find((setting) => setting.key === row.key)
+      if (existing) existing.value = row.value
+      else merged.push({ key: row.key, value: row.value })
+    }
+  } catch {
+    // Ignore corrupt demo storage and fall back to defaults.
+  }
+  return merged
+}
+
+const settings: Setting[] = loadSettings()
+
+function persistSettings(): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings))
+  } catch {
+    // Demo persistence is best-effort.
+  }
+}
+
 function settingOf(key: string): string | undefined {
   return settings.find((s) => s.key === key)?.value
+}
+
+function mockPoSerial(): string {
+  const now = new Date()
+  const values: Record<string, string> = {
+    prefix: settingOf('po_serial_prefix') ?? 'PO-',
+    YYYY: String(now.getUTCFullYear()),
+    YY: String(now.getUTCFullYear()).slice(-2),
+    MM: String(now.getUTCMonth() + 1).padStart(2, '0'),
+    DD: String(now.getUTCDate()).padStart(2, '0'),
+    HH: String(now.getUTCHours()).padStart(2, '0'),
+    mm: String(now.getUTCMinutes()).padStart(2, '0'),
+    ss: String(now.getUTCSeconds()).padStart(2, '0'),
+    timestamp: String(now.getTime()),
+  }
+  const pattern = (settingOf('po_serial_pattern') ?? '').trim() || '{prefix}{timestamp}'
+  const serial = pattern.replace(/\{(prefix|YYYY|YY|MM|DD|HH|mm|ss|timestamp)\}/g, (_match, token: string) => values[token] ?? '').trim()
+  return serial || `PO-${now.getTime()}`
 }
 
 function truthySetting(key: string, fallback = false): boolean {
@@ -753,7 +805,7 @@ function makePoForInvoice(inv: Invoice): PoVersion {
   const po: PoVersion = {
     id: uid(),
     invoice_id: inv.id,
-    serial_no: `PO-${Date.now()}`,
+    serial_no: mockPoSerial(),
     generated_at: nowIso(),
     generated_by: 'admin@prl.com.pk',
     status: 'Generated',
@@ -1803,6 +1855,28 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     return { ok: true, unlocked: false } as T
   }
 
+  if (m === 'GET' && path === '/api/email-templates') {
+    let templates: unknown[] = []
+    try {
+      const parsed = JSON.parse(settingOf('email_templates') ?? '[]') as unknown
+      if (Array.isArray(parsed)) templates = parsed
+    } catch {
+      templates = []
+    }
+    return { templates } as T
+  }
+  if (m === 'PUT' && path === '/api/email-templates') {
+    const templates = (body as { templates?: unknown })?.templates
+    if (!Array.isArray(templates)) fail('templates array is required')
+    const value = JSON.stringify(templates)
+    const row = settings.find((s) => s.key === 'email_templates')
+    if (row) row.value = value
+    else settings.push({ key: 'email_templates', value })
+    persistSettings()
+    audit('Update', 'EmailTemplates', null, `Saved ${templates.length} custom email template(s)`)
+    return { templates } as T
+  }
+
   if (m === 'GET' && path === '/api/settings') {
     return { settings: settings.filter((s) => s.key !== 'fy_lock_password') } as T
   }
@@ -1815,6 +1889,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       if (s) s.value = String(entry.value ?? '')
       else settings.push({ key: entry.key, value: String(entry.value ?? '') })
     }
+    persistSettings()
     return { ok: true, updated: entries.length } as T
   }
 

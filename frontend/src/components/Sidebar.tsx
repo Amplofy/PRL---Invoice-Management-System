@@ -11,7 +11,7 @@ import {
   ScrollText,
   Upload,
   Mail,
-  Crosshair,
+  TableProperties,
   Settings,
   Users,
   type LucideIcon,
@@ -54,7 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
     entries: [
       { to: '/reports', label: 'Reports', icon: BarChart3, anyPermission: ['reports.view'] },
       { to: '/audit-log', label: 'Audit Log', icon: ScrollText, anyPermission: ['audit.view'] },
-      { to: '/delta', label: 'Delta Analyst', icon: Crosshair, anyPermission: ['compare.data'] },
+      { to: '/studio', label: 'Data Studio', icon: TableProperties, anyPermission: ['compare.data', 'reports.view'] },
       { to: '/followups', label: 'Follow-ups', icon: Mail, anyPermission: ['followup.send'] },
     ],
   },
@@ -107,6 +107,8 @@ export function SidebarNav() {
 }
 
 export default function Sidebar() {
+  const { demo } = useAuth()
+
   return (
     <aside className="glass-strong fixed inset-y-0 left-0 z-40 hidden w-64 flex-col rounded-none! lg:flex">
       <div className="flex items-center gap-3 px-5 pb-5 pt-6">
@@ -124,7 +126,11 @@ export default function Sidebar() {
       <SidebarNav />
 
       <div className="border-t border-[var(--border)] px-5 py-4">
-        <div className="text-[0.7rem] font-medium text-[var(--text-muted)]">
+        <div className="sidebar-status">
+          <span className="sidebar-status-dot" />
+          {demo ? 'Demo workspace' : 'Secure session'}
+        </div>
+        <div className="mt-2 text-[0.7rem] font-medium text-[var(--text-muted)]">
           Built by <span className="font-semibold text-[var(--text-dim)]">Abdul Moiz</span>
         </div>
         <div className="mt-0.5 text-[0.65rem] text-[var(--text-muted)]">© {CURRENT_YEAR} PRL</div>
