@@ -4,7 +4,7 @@ import {
   Save, Plus, Trash2, ShieldCheck, Building2, Mail,
   Users as UsersIcon, Layers, Hash, Wallet, AlertTriangle, Search,
   Bell, ShieldAlert, Workflow, CheckCircle2, CalendarRange,
-  Lock, KeyRound, FileText, Eye, RotateCcw, ArrowUp, ArrowDown, Package, Pencil,
+  Lock, KeyRound, Package, Pencil,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
@@ -26,7 +26,10 @@ import { poReleasedAmount } from '../lib/paymentOrder'
 import { useMasterAccess } from '../lib/masterAccess'
 import { isBudgetIncrease } from '../lib/accrual'
 import { normalizeLocations, type Product } from '../lib/invoice'
-import { DEFAULT_PO_CONFIG, PO_PLACEHOLDERS, parsePoTemplate, openPaymentOrderPrint, samplePoPrint, type PoTemplateConfig } from '../lib/poBlueprint'
+import { DEFAULT_PO_CONFIG } from '../lib/poBlueprint'
+import { DEFAULT_PO_TEMPLATE_ID } from '../lib/poTemplates'
+import MailTemplatesPanel from '../components/mail/MailTemplatesPanel'
+import PoTemplatePanel from '../components/admin/PoTemplatePanel'
 
 interface Setting { key: string; value: string }
 interface VendorEmail {
@@ -96,10 +99,11 @@ interface AccrualView {
 const COMPANY_KEYS = ['cost_center', 'maximum_invoice_amount', 'expiring_threshold_days'] as const
 const RULE_KEYS = ['duplicate_check', 'future_date_allowed', 'enable_audit'] as const
 const TOGGLE_KEYS = [...RULE_KEYS, 'require_second_approval', 'po_auto_generate', 'notify_on_submit'] as const
-const WORKFLOW_KEYS = ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit'] as const
+const WORKFLOW_KEYS = ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'po_serial_prefix', 'po_serial_pattern', 'notify_on_submit'] as const
 const ALERT_KEYS = ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email'] as const
 const MAIL_KEYS = ['followup_template', 'discrepancy_template'] as const
-const PO_KEYS = ['po_template'] as const
+const PO_KEYS = ['po_template', 'po_templates', 'po_template_default'] as const
+const HIDDEN_KEYS = ['email_templates'] as const
 
 const SETTING_META: Record<string, { label: string; hint?: string; rows?: number }> = {
   cost_center: { label: 'Default cost center' },
@@ -130,6 +134,8 @@ const SETTING_DEFAULTS: Record<string, string> = {
   followup_template: '',
   discrepancy_template: '',
   po_template: JSON.stringify(DEFAULT_PO_CONFIG),
+  po_templates: '',
+  po_template_default: DEFAULT_PO_TEMPLATE_ID,
 }
 
 function mergeSettings(loaded: Setting[]): Setting[] {
@@ -140,7 +146,7 @@ function mergeSettings(loaded: Setting[]): Setting[] {
     if (s.key === 'yearly_budgets') continue
     if (s.key === 'financial_year') continue
     if (s.key === 'fy_accrual_overrides') continue
-    if (!known.includes(s.key)) out.push(s)
+    if (!known.includes(s.key) && !HIDDEN_KEYS.includes(s.key as typeof HIDDEN_KEYS[number])) out.push(s)
   }
   return out
 }
@@ -266,7 +272,7 @@ export default function AdminPage() {
           <SettingsPanel settings={settings} setSettings={setSettings} keys={[...COMPANY_KEYS, ...RULE_KEYS]} />
         </>
       )}
-      {tab === 'mail' && <SettingsPanel settings={settings} setSettings={setSettings} keys={[...MAIL_KEYS]} mail />}
+      {tab === 'mail' && <MailTemplatesPanel />}
       {tab === 'po' && <PoTemplatePanel settings={settings} setSettings={setSettings} />}
     </div>
   )
@@ -1217,12 +1223,14 @@ function CostPanel({ costs, onReload }: { costs: CostElement[]; onReload: () => 
 function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSettings: Dispatch<SetStateAction<Setting[]>> }) {
   const toast = useToast()
   const [saving, setSaving] = useState(false)
-  const keys = useMemo(() => ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'notify_on_submit'], [])
+  const keys = useMemo(() => ['auto_approve_limit', 'require_second_approval', 'approval_sla_hours', 'po_auto_generate', 'po_serial_prefix', 'po_serial_pattern', 'notify_on_submit'], [])
   const meta: Record<string, { label: string; hint: string; numeric?: boolean; toggle?: boolean }> = {
     auto_approve_limit: { label: 'Auto-approve below (Rs)', hint: 'Invoices under this amount skip manual approval', numeric: true },
     require_second_approval: { label: 'Require second approval above limit', hint: 'High-value invoices need two sign-offs', toggle: true },
     approval_sla_hours: { label: 'Approval SLA (hours)', hint: 'Target turnaround before an invoice is flagged overdue', numeric: true },
     po_auto_generate: { label: 'Auto-generate payment order on approval', hint: 'Create a PO the moment an invoice is approved', toggle: true },
+    po_serial_prefix: { label: 'PO serial prefix', hint: 'Prefix used by the serial pattern, e.g. PO-' },
+    po_serial_pattern: { label: 'PO serial pattern', hint: 'Tokens: {prefix}, {YYYY}, {YY}, {MM}, {DD}, {HH}, {mm}, {ss}, {timestamp}. Include {timestamp} or time tokens to keep serials unique.' },
     notify_on_submit: { label: 'Notify approvers on submit', hint: 'Push a notification when an invoice enters the queue', toggle: true },
   }
   const defaults = useMemo<Record<string, string>>(
@@ -1231,6 +1239,8 @@ function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSett
       require_second_approval: 'false',
       approval_sla_hours: '48',
       po_auto_generate: 'true',
+      po_serial_prefix: 'PO-',
+      po_serial_pattern: '{prefix}{timestamp}',
       notify_on_submit: 'true',
     }),
     [],
@@ -1277,7 +1287,7 @@ function WorkflowPanel({ settings, setSettings }: { settings: Setting[]; setSett
           }
           return (
             <Field key={s.key} label={m.label} hint={m.hint}>
-              <input className="input" inputMode="numeric" value={s.value} onChange={(e) => setSetting(s.key, e.target.value)} />
+              <input className="input" inputMode={m.numeric ? 'numeric' : undefined} value={s.value} onChange={(e) => setSetting(s.key, e.target.value)} />
             </Field>
           )
         })}
@@ -1417,7 +1427,7 @@ function SettingsPanel({
   const toast = useToast()
   const visible = mail ? settings.filter((s) => keys.includes(s.key)) : [
     ...settings.filter((s) => keys.includes(s.key)),
-    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && !WORKFLOW_KEYS.includes(s.key as typeof WORKFLOW_KEYS[number]) && !ALERT_KEYS.includes(s.key as typeof ALERT_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
+    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && !HIDDEN_KEYS.includes(s.key as typeof HIDDEN_KEYS[number]) && !WORKFLOW_KEYS.includes(s.key as typeof WORKFLOW_KEYS[number]) && !ALERT_KEYS.includes(s.key as typeof ALERT_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
   ]
 
   const setSetting = (key: string, value: string) =>
@@ -1474,232 +1484,6 @@ function SettingsPanel({
         </Button>
       </div>
     </GlassCard>
-  )
-}
-
-function PoTextInput({ label, value, onChange, placeholder }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
-  return (
-    <Field label={label}>
-      <input className="input" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-    </Field>
-  )
-}
-
-function PoSlot({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return (
-    <Field label={label}>
-      <Select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">— none —</option>
-        {PO_PLACEHOLDERS.map((t) => (
-          <option key={t.token} value={t.token}>{`${t.description} — {{${t.token}}}`}</option>
-        ))}
-      </Select>
-    </Field>
-  )
-}
-
-function PoTemplatePanel({ settings, setSettings }: { settings: Setting[]; setSettings: Dispatch<SetStateAction<Setting[]>> }) {
-  const toast = useToast()
-  const stored = settings.find((s) => s.key === 'po_template')?.value
-  const [config, setConfig] = useState<PoTemplateConfig>(() => parsePoTemplate(stored))
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    setConfig(parsePoTemplate(stored))
-  }, [stored])
-
-  const patch = (p: Partial<PoTemplateConfig>) => setConfig((c) => ({ ...c, ...p }))
-  const patchColumns = (p: Partial<PoTemplateConfig['columns']>) => setConfig((c) => ({ ...c, columns: { ...c.columns, ...p } }))
-  const setRow = (i: number, p: Partial<PoTemplateConfig['rows'][number]>) =>
-    setConfig((c) => ({ ...c, rows: c.rows.map((row, idx) => (idx === i ? { ...row, ...p } : row)) }))
-  const addRow = () => setConfig((c) => ({ ...c, rows: [...c.rows, { caption: 'New line', placeholder: 'invoiceLine', enabled: true }] }))
-  const removeRow = (i: number) => setConfig((c) => ({ ...c, rows: c.rows.filter((_, idx) => idx !== i) }))
-  const moveRow = (i: number, dir: -1 | 1) =>
-    setConfig((c) => {
-      const j = i + dir
-      if (j < 0 || j >= c.rows.length) return c
-      const rows = [...c.rows]
-      ;[rows[i], rows[j]] = [rows[j], rows[i]]
-      return { ...c, rows }
-    })
-  const setSignatory = (i: number, v: string) =>
-    setConfig((c) => {
-      const signatories = [...c.signatories]
-      while (signatories.length < 4) signatories.push('')
-      signatories[i] = v
-      return { ...c, signatories }
-    })
-
-  const save = async () => {
-    setSaving(true)
-    const value = JSON.stringify(config)
-    try {
-      await apiPut('/api/settings', { settings: [{ key: 'po_template', value }] })
-      setSettings((prev) => {
-        const exists = prev.some((s) => s.key === 'po_template')
-        return exists
-          ? prev.map((s) => (s.key === 'po_template' ? { ...s, value } : s))
-          : [...prev, { key: 'po_template', value }]
-      })
-      toast.success('PO template saved')
-      emitCrossModule('setting', 'update')
-    } catch (e) {
-      toast.error('Save failed', (e as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const preview = () => {
-    const { order, extras } = samplePoPrint()
-    openPaymentOrderPrint(order, extras, JSON.stringify(config))
-  }
-
-  const dirty = JSON.stringify(config) !== JSON.stringify(parsePoTemplate(stored))
-
-  return (
-    <div className="space-y-5">
-      <GlassCard className="p-6">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <FileText size={16} className="text-[var(--accent)]" /> Payment order blueprint
-          </div>
-          {dirty && <span className="badge badge-warn">Unsaved changes</span>}
-        </div>
-        <p className="mb-5 text-xs text-[var(--text-muted)]">
-          One universal form is used for every payment order. Choose which value prints in each slot — no code required.
-        </p>
-
-        <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--text-dim)]">Header</div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <PoTextInput label="Title" value={config.title} onChange={(v) => patch({ title: v })} />
-          <PoTextInput label="Company name" value={config.company} onChange={(v) => patch({ company: v })} />
-          <PoTextInput label="Doc. label" value={config.docLabel} onChange={(v) => patch({ docLabel: v })} />
-          <PoSlot label="Doc. value" value={config.docPlaceholder} onChange={(v) => patch({ docPlaceholder: v })} />
-          <PoTextInput label="PO label" value={config.poLabel} onChange={(v) => patch({ poLabel: v })} />
-          <PoSlot label="PO value" value={config.poPlaceholder} onChange={(v) => patch({ poPlaceholder: v })} />
-        </div>
-
-        <div className="mt-6 mb-2 text-xs font-bold uppercase tracking-wide text-[var(--text-dim)]">Payment &amp; party</div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <PoTextInput label="Pay label" value={config.payLabel} onChange={(v) => patch({ payLabel: v })} />
-          <PoTextInput label="Cash label" value={config.cashLabel} onChange={(v) => patch({ cashLabel: v })} />
-          <PoTextInput label="Cheque label" value={config.chequeLabel} onChange={(v) => patch({ chequeLabel: v })} />
-          <PoSlot label="Payment note" value={config.notePlaceholder} onChange={(v) => patch({ notePlaceholder: v })} />
-          <PoTextInput label="To label" value={config.toLabel} onChange={(v) => patch({ toLabel: v })} />
-          <PoSlot label="Payee" value={config.vendorPlaceholder} onChange={(v) => patch({ vendorPlaceholder: v })} />
-          <PoTextInput label="Date label" value={config.dateLabel} onChange={(v) => patch({ dateLabel: v })} />
-          <PoSlot label="Date value" value={config.datePlaceholder} onChange={(v) => patch({ datePlaceholder: v })} />
-          <PoTextInput label="Sum label" value={config.sumLabel} onChange={(v) => patch({ sumLabel: v })} />
-          <PoSlot label="Sum value" value={config.sumPlaceholder} onChange={(v) => patch({ sumPlaceholder: v })} />
-        </div>
-      </GlassCard>
-
-      <GlassCard className="p-6">
-        <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--text-dim)]">Description lines</div>
-        <p className="mb-3 text-xs text-[var(--text-muted)]">Each line prints a caption plus the chosen value, in order. Reorder with the arrows.</p>
-        <div className="space-y-2">
-          {config.rows.map((row, i) => (
-            <div key={i} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[auto_1fr_1fr_auto]">
-              <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                <input
-                  type="checkbox"
-                  className="cursor-pointer accent-[var(--accent)]"
-                  checked={row.enabled !== false}
-                  onChange={(e) => setRow(i, { enabled: e.target.checked })}
-                />
-                Show
-              </label>
-              <input className="input" value={row.caption} placeholder="Caption" onChange={(e) => setRow(i, { caption: e.target.value })} />
-              <Select className="input" value={row.placeholder} onChange={(e) => setRow(i, { placeholder: e.target.value })}>
-                {PO_PLACEHOLDERS.map((t) => (
-                  <option key={t.token} value={t.token}>{t.description}</option>
-                ))}
-              </Select>
-              <div className="flex justify-end gap-1">
-                <button type="button" className="btn btn-ghost btn-sm" disabled={i === 0} onClick={() => moveRow(i, -1)} aria-label="Move up">
-                  <ArrowUp size={14} />
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={i === config.rows.length - 1} onClick={() => moveRow(i, 1)} aria-label="Move down">
-                  <ArrowDown size={14} />
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeRow(i)} aria-label="Remove line">
-                  <Trash2 size={14} className="text-[var(--danger)]" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-        <Button size="sm" variant="ghost" className="mt-3" onClick={addRow}>
-          <Plus size={14} /> Add line
-        </Button>
-
-        <div className="mt-6 mb-2 text-xs font-bold uppercase tracking-wide text-[var(--text-dim)]">Grid headings</div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <PoTextInput label="Description heading" value={config.columns.lead} onChange={(v) => patchColumns({ lead: v })} />
-          <PoTextInput label="Order Number heading" value={config.columns.orderNumber} onChange={(v) => patchColumns({ orderNumber: v })} />
-          <PoTextInput label="Vendor No. heading" value={config.columns.vendorNo} onChange={(v) => patchColumns({ vendorNo: v })} />
-          <PoTextInput label="Cost Center heading" value={config.columns.costCenter} onChange={(v) => patchColumns({ costCenter: v })} />
-          <PoTextInput label="Cost Element heading" value={config.columns.costElement} onChange={(v) => patchColumns({ costElement: v })} />
-          <PoTextInput label="Cheque No. heading" value={config.columns.chequeNo} onChange={(v) => patchColumns({ chequeNo: v })} />
-          <PoTextInput label="Amount heading" value={config.columns.amount} onChange={(v) => patchColumns({ amount: v })} />
-        </div>
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <PoSlot label="Order Number value" value={config.orderNumberField} onChange={(v) => patch({ orderNumberField: v })} />
-          <PoSlot label="Cost Center value" value={config.costCenterField} onChange={(v) => patch({ costCenterField: v })} />
-          <PoSlot label="Cost Element value" value={config.costElementField} onChange={(v) => patch({ costElementField: v })} />
-          <PoSlot label="Amount value" value={config.amountField} onChange={(v) => patch({ amountField: v })} />
-        </div>
-      </GlassCard>
-
-      <GlassCard className="p-6">
-        <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--text-dim)]">Footer &amp; remarks</div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[0, 1, 2, 3].map((i) => (
-            <PoTextInput key={i} label={`Signatory ${i + 1}`} value={config.signatories[i] ?? ''} onChange={(v) => setSignatory(i, v)} />
-          ))}
-          <PoTextInput label="TOTAL label" value={config.totalLabel} onChange={(v) => patch({ totalLabel: v })} />
-          <PoSlot label="TOTAL value" value={config.totalPlaceholder} onChange={(v) => patch({ totalPlaceholder: v })} />
-          <PoTextInput label="Received text" value={config.receivedText} onChange={(v) => patch({ receivedText: v })} />
-          <PoTextInput label="Payee label" value={config.payeeLabel} onChange={(v) => patch({ payeeLabel: v })} />
-          <PoTextInput label="Remarks label" value={config.remarksLabel} onChange={(v) => patch({ remarksLabel: v })} />
-          <PoTextInput label="Form code" value={config.fdLabel} onChange={(v) => patch({ fdLabel: v })} />
-          <Field label="Row height (px, 0 = auto)">
-            <input
-              className="input"
-              inputMode="numeric"
-              value={config.rowHeight ? String(config.rowHeight) : ''}
-              onChange={(e) => patch({ rowHeight: Number(e.target.value.replace(/[^0-9]/g, '')) || 0 })}
-            />
-          </Field>
-          <Field label="Font size (px, 0 = default)">
-            <input
-              className="input"
-              inputMode="numeric"
-              value={config.fontSize ? String(config.fontSize) : ''}
-              onChange={(e) => patch({ fontSize: Number(e.target.value.replace(/[^0-9]/g, '')) || 0 })}
-            />
-          </Field>
-        </div>
-        <div className="mt-4">
-          <Field label="Remarks text">
-            <textarea className="input min-h-16 text-xs" value={config.remarksText} onChange={(e) => patch({ remarksText: e.target.value })} />
-          </Field>
-        </div>
-      </GlassCard>
-
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={() => setConfig(DEFAULT_PO_CONFIG)}>
-          <RotateCcw size={15} /> Restore default
-        </Button>
-        <Button variant="ghost" onClick={preview}>
-          <Eye size={15} /> Preview
-        </Button>
-        <Button variant="primary" onClick={save} disabled={saving}>
-          <Save size={15} /> {saving ? 'Saving…' : 'Save template'}
-        </Button>
-      </div>
-    </div>
   )
 }
 

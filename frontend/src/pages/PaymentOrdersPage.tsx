@@ -39,6 +39,7 @@ import { isUnpaidPriorYearInvoice, RELEASED_VIA, releasedViaLabel } from '../lib
 import { invoiceBudgetDate, invoiceBudgetInfo } from '../lib/fiscal'
 import { contractNoOf, vendorEmailOf, vendorNameOf } from '../lib/relations'
 import { openPaymentOrderPrint, openPaymentOrderPrintBatch, type PoPrintBatchItem, type PoPrintService } from '../lib/poBlueprint'
+import { parsePoTemplateLibrary, poTemplateById, poTemplateConfigById } from '../lib/poTemplates'
 
 interface PaymentOrder {
   id: string
@@ -166,7 +167,8 @@ const PO_FILTER_COLUMNS: FilterColumnDef[] = [
 export default function PaymentOrdersPage() {
   const [orders, setOrders] = useState<PaymentOrder[]>([])
   const [costCenter, setCostCenter] = useState('')
-  const [poTemplate, setPoTemplate] = useState('')
+  const [poLibrary, setPoLibrary] = useState(() => parsePoTemplateLibrary(null, null))
+  const [poTemplateId, setPoTemplateId] = useState('')
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [search, setSearch] = useState('')
@@ -218,10 +220,16 @@ export default function PaymentOrdersPage() {
     try {
       const s = await apiGet<{ settings: Array<{ key: string; value: string }> }>('/api/settings')
       setCostCenter(s.settings.find((row) => row.key === 'cost_center')?.value ?? '')
-      setPoTemplate(s.settings.find((row) => row.key === 'po_template')?.value ?? '')
+      const library = parsePoTemplateLibrary(
+        s.settings.find((row) => row.key === 'po_templates')?.value,
+        s.settings.find((row) => row.key === 'po_template')?.value,
+      )
+      setPoLibrary(library)
+      setPoTemplateId((current) => library.templates.some((template) => template.id === current) ? current : library.defaultId)
     } catch {
       setCostCenter('')
-      setPoTemplate('')
+      setPoLibrary(parsePoTemplateLibrary(null, null))
+      setPoTemplateId('')
     }
   }, [])
 
@@ -507,6 +515,12 @@ export default function PaymentOrdersPage() {
     }
   }
 
+  const poTemplate = useMemo(
+    () => JSON.stringify(poTemplateConfigById(poLibrary, poTemplateId)),
+    [poLibrary, poTemplateId],
+  )
+  const poTemplateName = poTemplateById(poLibrary, poTemplateId).name
+
   const printItem = (order: PaymentOrder): PoPrintBatchItem => {
     const vendor = vendorNameOf(order)
     const poAmt = generatedOf(order)
@@ -759,7 +773,24 @@ export default function PaymentOrdersPage() {
           autoHiddenCount={col.autoHiddenCount}
         />
         <GroupByPicker options={GROUP_BY_PO} value={groupKey} onChange={setGroupKey} />
+        <label className="flex items-center gap-2 whitespace-nowrap text-xs text-[var(--text-muted)]">
+          Print form
+          <Select
+            className="input min-w-[11rem] py-1 text-xs"
+            value={poTemplateId || poLibrary.defaultId}
+            onChange={(e) => setPoTemplateId(e.target.value)}
+            aria-label="Payment-order print template"
+          >
+            {poLibrary.templates.map((template) => (
+              <option key={template.id} value={template.id}>{template.name}</option>
+            ))}
+          </Select>
+        </label>
       </DataToolbar>
+
+      <div className="text-xs text-[var(--text-muted)]">
+        Printing with <b className="text-[var(--text)]">{poTemplateName}</b>. Change the form above or manage templates in Administration.
+      </div>
 
       <GlassCard className="overflow-hidden">
         <ColumnResizeProvider storageKey="prl-eoms-colw-payment-orders-v2">
