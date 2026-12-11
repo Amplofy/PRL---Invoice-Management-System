@@ -49,7 +49,16 @@ cd backend && npm run typecheck && npm test
 - Data Import is dynamic: `frontend/src/lib/importDetect.ts` scores every worksheet against every target
   schema, picks the target/header row/columns, and the mapping page lets the user override target, sheet,
   header row and field mapping. Layout templates persist per `type + header signature` in localStorage.
-- Delta Analyst is session-only: do not add comparison persistence or localStorage for its files/methods.
+- Demo mode (`frontend/src/lib/mockApi.ts`) persists `app_settings` in localStorage under
+  `prl-eoms-mock-settings`; keep it free of secrets and bump/clear the key if the seed shape changes.
+- Email templates: built-ins live in `frontend/src/lib/emailTemplates.ts`; custom templates persist in
+  `app_settings.email_templates` via `/api/email-templates`. The shared manager is
+  `frontend/src/components/mail/EmailTemplateManager.tsx`. Do not hard-code template lists in pages.
+- Payment-order templates: `frontend/src/lib/poTemplates.ts` parses/serializes the `po_templates` library and
+  `po_template_default`/`po_template` fallbacks. The editor is `frontend/src/components/admin/PoTemplatePanel.tsx`;
+  Payment Orders selects a config per print. PO serials come from `backend/src/services/poSerial.ts` using
+  `po_serial_prefix`/`po_serial_pattern`.
+- Data Studio (`frontend/src/pages/DataStudioPage.tsx`) is the single local-analysis module. It extracts CSV/TSV/XLSX/JSON/TXT/MD/HTML/DOCX/PDF/images, reshapes imported tables (header row, data start, first column, transpose), profiles columns, joins/compares tables with mapped columns, pivots, charts and runs Excel-style formula columns. Session state persists in `sessionStorage` (`prl-eoms-power-graph`); do not upload user files or add server persistence for them.
 
 ## Security baseline
 

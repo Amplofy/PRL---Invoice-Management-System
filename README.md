@@ -47,7 +47,7 @@ Built by **Abdul Moiz**.
 | **Reports** | FY-scoped spend, budget vs actual, sundry accrual ledger, cash pipeline, Excel workbook export |
 | **Data Import** | Secure CSV/XLSX/PDF validation → custom folders/files → admin-confirm → commit |
 | **Follow-ups** | One-click pending-invoice reminders to surveyor emails |
-| **Compare** | Two-file diff with join key + column mapping + tolerance + discrepancy email |
+| **Data Studio** | Local file analysis: CSV/TSV/XLSX/JSON/TXT/MD/HTML/DOCX/PDF/image extraction, row/column shaping and transposition, profiling, mapped joins, pivots, charts and Excel-style calculated columns |
 | **Admin** | Yearly budgets, sundry accruals, vendor emails, product catalog, service matrix, cost elements, Master Access, audit log |
 | **Users & Roles** | Users, roles and permission coverage |
 
@@ -71,7 +71,7 @@ Built by **Abdul Moiz**.
 │   │   ├── routes/       # import, compare, followups, settings, master, invoices, reports, payment-orders
 │   │   ├── services/     # csv/excel/pdf parsers, import, compare, email, settings, audit
 │   │   └── middleware/   # auth (JWT), error handler
-│   ├── test/            # 209 tests (node:test)
+│   ├── test/            # 204 tests (node:test)
 │   └── .env.example
 └── supabase/
     ├── schema.sql             # tables + RLS (fresh installs)
@@ -197,10 +197,25 @@ npm run build
 
 ## Email templates
 
-Stored in `app_settings` and editable from **Admin → Email Templates**:
+Built-in templates live in `frontend/src/lib/emailTemplates.ts`. Custom templates are stored in `app_settings` under
+`email_templates` through `/api/email-templates` and can be created, edited, duplicated or deleted from
+**Admin → Mail templates** (or from **Follow-ups → Templates**). They appear in the Follow-ups composer, where the
+subject and body stay editable before sending and CC/BCC can be added.
 
-- `followup_template` — tokens: `{{vendorName}}`, `{{contractNo}}`, `{{invoiceNo}}`, `{{invoiceDate}}`, `{{amount}}`, `{{invoiceList}}`
-- `discrepancy_template` — tokens: `{{vendorName}}`, `{{baseFileName}}`, `{{compareFileName}}`, `{{keyValue}}`, `{{discrepancyList}}`
+Tokens: `{{vendorName}}`, `{{contractNo}}`, `{{invoiceNo}}`, `{{invoiceDate}}`, `{{amount}}`, `{{invoiceList}}`,
+`{{daysPending}}`, `{{department}}`, `{{baseFileName}}`, `{{compareFileName}}`, `{{discrepancyList}}`, `{{keyValue}}`.
+
+Legacy `followup_template` and `discrepancy_template` settings remain as API fallbacks for service-sent mail.
+
+## Payment-order templates
+
+`app_settings.po_templates` stores a named template library, `po_template_default` selects the default, and
+`po_template` mirrors the default config for older readers. **Admin → PO template** creates/edits/duplicates templates,
+chooses which value prints in each slot, reorders description lines, edits headings/signatories/page density, and previews
+the result. **Payment Orders** has a print-form selector for each user.
+
+The PO serial is configurable in **Admin → Workflow & approvals**: `po_serial_prefix` and `po_serial_pattern`
+(tokens `{prefix}`, `{YYYY}`, `{YY}`, `{MM}`, `{DD}`, `{HH}`, `{mm}`, `{ss}`, `{timestamp}`).
 
 ---
 
@@ -233,7 +248,7 @@ Master Access (Admin) is required to increase a yearly budget line (including a 
 - `security_hardening.sql` adds the dual-approval columns, `audit.view`, workflow settings, and a permission back-fill for existing databases.
 - The production CSP is set in `frontend/public/_headers` and `netlify.toml`; generated print documents do not use inline scripts.
 - Uploads are capped at 20 MB and checked for magic bytes, corrupt archives, ZIP bombs, macros, external links, embedded objects, PDF JavaScript/launch/embedded content, formula injection, control characters and the EICAR signature. Rejected files never receive a database record.
-- Delta Analyst runs in session memory only. Files and saved methods are cleared on sign-out and are never written to the comparison tables. The Data Import library is the only place files are stored, in the private `import-files` bucket with a SHA-256 checksum and validation record.
+- Data Studio runs in session memory only. Imported files, calculated columns and joins are cleared on sign-out and are never written to comparison tables. The Data Import library is the only place files are stored, in the private `import-files` bucket with a SHA-256 checksum and validation record.
 
 ### Existing databases
 
