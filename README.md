@@ -180,6 +180,8 @@ On the Login page, click **Enter demo**. That writes `prl-eoms-demo=1` to `sessi
 
 Demo finance user: `f.hussain@prl.com.pk`. Admin can also clear pay orders (`isFinanceOfficial`).
 
+Demo mode cannot write to the real archive root. **Admin → Archive & access** settings and server-archive saves are simulated in the browser; the files disappear when the page reloads. Use **This device** for a real local download, or run the backend in live mode to write to the configured server folder.
+
 Refresh the tab or click sign out to leave demo. `VITE_DEMO_MODE` is unused.
 
 ### Tests & checks

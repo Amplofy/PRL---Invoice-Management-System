@@ -72,6 +72,26 @@ export const apiPut = <T>(path: string, body?: unknown) => request<T>(path, { me
 export const apiPatch = <T>(path: string, body?: unknown) => request<T>(path, { method: 'PATCH', body })
 export const apiDelete = <T>(path: string) => request<T>(path, { method: 'DELETE' })
 
+export async function apiBlob(path: string): Promise<Blob> {
+  if (isDemoMode()) {
+    return mockRequest<Blob>('GET', path)
+  }
+  const token = await getSessionToken()
+  const headers: Record<string, string> = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  const master = masterToken()
+  if (master) headers['X-Master-Access'] = master
+  const res = await fetch(`${API_BASE}${path}`, { headers })
+  if (!res.ok) {
+    const text = await res.text()
+    let data: unknown = text
+    try { data = text ? JSON.parse(text) : null } catch { /* text response */ }
+    const message = (data as { error?: string })?.error ?? `Request failed (${res.status})`
+    throw new ApiError(message, res.status, data)
+  }
+  return res.blob()
+}
+
 export async function apiUpload<T>(path: string, formData: FormData): Promise<T> {
   if (isDemoMode()) {
     return mockRequest<T>('POST', path, formData)

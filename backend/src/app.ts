@@ -5,6 +5,7 @@ import { getSupabase } from './config/supabase.js'
 import { errorHandler } from './middleware/error.js'
 import { rateLimit } from './middleware/rateLimit.js'
 import { importRouter } from './routes/import.js'
+import { archiveRouter } from './routes/archive.js'
 import { compareRouter } from './routes/compare.js'
 import { followupsRouter } from './routes/followups.js'
 import { emailTemplatesRouter } from './routes/emailTemplates.js'
@@ -84,6 +85,7 @@ app.get('/api/health/schema', async (_req, res) => {
 app.use('/api/auth', authRouter)
 app.use('/api', masterAccessRouter)
 app.use('/api/import', rateLimit({ windowMs: 60_000, max: 30, keyPrefix: 'import' }), importRouter)
+app.use('/api/archive', rateLimit({ windowMs: 60_000, max: 60, keyPrefix: 'archive' }), archiveRouter)
 app.use('/api/compare', rateLimit({ windowMs: 60_000, max: 30, keyPrefix: 'compare' }), compareRouter)
 app.use('/api/followups', followupsRouter)
 app.use('/api/email-templates', emailTemplatesRouter)

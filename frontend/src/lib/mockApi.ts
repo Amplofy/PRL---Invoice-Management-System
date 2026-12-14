@@ -4,6 +4,7 @@ import { hashFyPassword, LOCKED_FY_MESSAGE, normalizeUnlockPassword, verifyFyPas
 import { vendorNameOf } from './relations'
 import { accrualForFy, invoiceAccrualAmount, isBudgetIncrease, isUnpaidPriorYearInvoice, parseReleasedVia } from './accrual'
 import { normalizeLocations, type InvoiceServiceLike } from './invoice'
+import { buildArchiveFileName } from './archiveNaming'
 
 const R_ADMIN = '00000000-0000-0000-0000-000000000001'
 const R_APPROVER = '00000000-0000-0000-0000-000000000002'
@@ -1063,6 +1064,91 @@ const importFolders: DemoImportFolder[] = []
 const importFiles: DemoImportFile[] = []
 const importFileBlobs = new Map<string, Blob>()
 
+interface DemoArchiveFile {
+  name: string
+  path: string
+  sizeBytes: number
+  createdAt: string
+}
+const DEMO_ARCHIVE_LABEL = 'PRL Records Server (demo)'
+type DemoArchiveAccess = 'none' | 'view' | 'save'
+interface DemoArchiveSettings {
+  rootPath: string
+  rootLabel: string
+  defaultAccess: DemoArchiveAccess
+  roles: Record<string, DemoArchiveAccess>
+  users: Record<string, DemoArchiveAccess>
+  allowLocalSave: boolean
+}
+const ARCHIVE_SETTINGS_STORAGE_KEY = 'prl-eoms-mock-archive-settings'
+const DEFAULT_ARCHIVE_SETTINGS: DemoArchiveSettings = {
+  rootPath: '/srv/prl-records',
+  rootLabel: DEMO_ARCHIVE_LABEL,
+  defaultAccess: 'save',
+  roles: { viewer: 'view', auditor: 'view' },
+  users: {},
+  allowLocalSave: true,
+}
+function loadDemoArchiveSettings(): DemoArchiveSettings {
+  if (typeof localStorage === 'undefined') return DEFAULT_ARCHIVE_SETTINGS
+  try {
+    const raw = localStorage.getItem(ARCHIVE_SETTINGS_STORAGE_KEY)
+    if (!raw) return DEFAULT_ARCHIVE_SETTINGS
+    const parsed = JSON.parse(raw) as Partial<DemoArchiveSettings>
+    return {
+      ...DEFAULT_ARCHIVE_SETTINGS,
+      ...parsed,
+      roles: parsed.roles ?? DEFAULT_ARCHIVE_SETTINGS.roles,
+      users: parsed.users ?? DEFAULT_ARCHIVE_SETTINGS.users,
+    }
+  } catch {
+    return DEFAULT_ARCHIVE_SETTINGS
+  }
+}
+let demoArchiveSettings: DemoArchiveSettings = loadDemoArchiveSettings()
+const archiveFolders: Array<{ name: string; path: string }> = [
+  { name: 'Invoices', path: 'Invoices' },
+  { name: 'Reports', path: 'Reports' },
+  { name: 'Summaries', path: 'Summaries' },
+  { name: 'Other', path: 'Other' },
+]
+const archiveFiles: DemoArchiveFile[] = []
+const archiveBlobs = new Map<string, Blob>()
+
+function archiveParentPath(path: string): string | null {
+  if (!path) return null
+  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+}
+
+function archiveBrowse(path: string) {
+  const clean = String(path ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (clean && !archiveFolders.some((folder) => folder.path === clean)) fail('Archive folder not found')
+  return {
+    rootLabel: demoArchiveSettings.rootLabel,
+    path: clean,
+    parentPath: archiveParentPath(clean),
+    folders: archiveFolders
+      .filter((folder) => archiveParentPath(folder.path) === clean)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    files: archiveFiles
+      .filter((file) => archiveParentPath(file.path) === clean)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  }
+}
+
+function uniqueArchiveName(folder: string, desired: string): string {
+  const dot = desired.lastIndexOf('.')
+  const stem = dot > 0 ? desired.slice(0, dot) : desired
+  const ext = dot > 0 ? desired.slice(dot) : ''
+  let name = desired
+  let attempt = 1
+  while (archiveFiles.some((file) => file.path === (folder ? `${folder}/${name}` : name))) {
+    attempt += 1
+    name = `${stem}-${attempt}${ext}`
+  }
+  return name
+}
+
 function demoFolderPath(parentId: string | null, name: string): string {
   const parent = parentId ? importFolders.find((folder) => folder.id === parentId) : null
   return parent ? `${parent.path}/${name}` : name
@@ -2070,6 +2156,73 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
   }
 
 
+  if (m === 'GET' && path === '/api/archive/admin/settings') {
+    return { settings: demoArchiveSettings } as T
+  }
+  if (m === 'PUT' && path === '/api/archive/admin/settings') {
+    const b = (body ?? {}) as Partial<DemoArchiveSettings>
+    const rootPath = String(b.rootPath ?? '').trim()
+    if (!rootPath || rootPath.length > 1000) fail('Enter a valid archive root path.')
+    const access = (value: unknown): DemoArchiveAccess => (['none', 'view', 'save'].includes(String(value)) ? String(value) as DemoArchiveAccess : 'none')
+    demoArchiveSettings = {
+      rootPath,
+      rootLabel: String(b.rootLabel ?? '').trim().slice(0, 80) || DEMO_ARCHIVE_LABEL,
+      defaultAccess: access(b.defaultAccess),
+      roles: Object.fromEntries(Object.entries(b.roles ?? {}).map(([key, value]) => [key.toLowerCase(), access(value)])),
+      users: Object.fromEntries(Object.entries(b.users ?? {}).map(([key, value]) => [key.toLowerCase(), access(value)])),
+      allowLocalSave: Boolean(b.allowLocalSave),
+    }
+    if (typeof localStorage !== 'undefined') localStorage.setItem(ARCHIVE_SETTINGS_STORAGE_KEY, JSON.stringify(demoArchiveSettings))
+    return { settings: demoArchiveSettings } as T
+  }
+  if (m === 'GET' && path === '/api/archive/config') {
+    return { rootLabel: demoArchiveSettings.rootLabel, path: '', canView: true, canSave: true, allowLocalSave: demoArchiveSettings.allowLocalSave, access: 'save' } as T
+  }
+  if (m === 'GET' && matchPath(path) === '/api/archive/browse') {
+    const qs = new URLSearchParams(path.split('?')[1] ?? '')
+    return archiveBrowse(qs.get('path') ?? '') as T
+  }
+  if (m === 'POST' && path === '/api/archive/folders') {
+    const b = (body ?? {}) as { name?: string; parentPath?: string | null }
+    const name = String(b.name ?? '').replace(/[<>:"/\\|?*]/g, '').replace(/\s+/g, ' ').trim()
+    if (!name || name.length > 80 || name.includes('..')) fail('Folder names must be between 1 and 80 characters.')
+    const parentPath = String(b.parentPath ?? '').replace(/^\/+|\/+$/g, '')
+    if (parentPath && !archiveFolders.some((folder) => folder.path === parentPath)) fail('Parent folder not found')
+    const path = parentPath ? `${parentPath}/${name}` : name
+    if (archiveFolders.some((folder) => folder.path.toLowerCase() === path.toLowerCase())) fail('A folder with that name already exists here')
+    const folder = { name, path }
+    archiveFolders.push(folder)
+    return { folder } as T
+  }
+  if (m === 'POST' && path === '/api/archive/files') {
+    const form = body as FormData
+    const files = form.getAll('files').filter((item): item is File => item instanceof File)
+    if (!files.length) fail('No files were provided for archiving.')
+    const folderPath = String(form.get('folderPath') ?? '').replace(/^\/+|\/+$/g, '')
+    if (folderPath && !archiveFolders.some((folder) => folder.path === folderPath)) fail('Archive folder not found')
+    const meta = {
+      serialNo: String(form.get('serialNo') ?? ''),
+      invoiceNo: String(form.get('invoiceNo') ?? ''),
+      reportNo: String(form.get('reportNo') ?? ''),
+      entryDate: String(form.get('entryDate') ?? ''),
+    }
+    const saved = files.map((file) => {
+      const name = uniqueArchiveName(folderPath, buildArchiveFileName(meta, file.name))
+      const path = folderPath ? `${folderPath}/${name}` : name
+      const record = { name, path, sizeBytes: file.size, createdAt: nowIso() }
+      archiveFiles.push(record)
+      archiveBlobs.set(path, file)
+      return record
+    })
+    return { folderPath, rootLabel: DEMO_ARCHIVE_LABEL, files: saved } as T
+  }
+  if (m === 'GET' && path.startsWith('/api/archive/file')) {
+    const qs = new URLSearchParams(path.split('?')[1] ?? '')
+    const filePath = qs.get('path') ?? ''
+    const blob = archiveBlobs.get(filePath)
+    if (!blob) fail('Archive file not found')
+    return blob as T
+  }
   if (m === 'GET' && path === '/api/import/library') {
     return { folders: importFolders, files: importFiles } as T
   }

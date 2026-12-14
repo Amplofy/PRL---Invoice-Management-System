@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, Fragment } from 'react'
-import { Plus, Trash2, CheckCircle2, XCircle, FileOutput, FileCheck2, Lock, AlertTriangle, Languages, Banknote, Clock, Layers } from 'lucide-react'
+import { Plus, Trash2, CheckCircle2, XCircle, FileOutput, FileCheck2, Lock, AlertTriangle, Languages, Banknote, Clock, Layers, ScanLine } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '../lib/api'
 import { calendarDateAtNoon, todayCalendarYmd } from '../lib/calendarDate'
 import { formatMoney, formatDate, formatAmountWords, formatServicePeriod } from '../lib/format'
@@ -21,6 +21,9 @@ import InvoiceServiceLines from '../components/ui/InvoiceServiceLines'
 import LockedAutoField from '../components/ui/LockedAutoField'
 import ContractSummaryPanel from '../components/ui/ContractSummaryPanel'
 import InvoiceVendorField from '../components/ui/InvoiceVendorField'
+import InvoiceDocumentScanner from '../components/invoice/InvoiceDocumentScanner'
+import type { InvoiceExtraction, InvoiceExtractionOptions } from '../lib/invoiceExtraction'
+import { parseInvoiceTemplateLibrary, type InvoiceTemplate } from '../lib/invoiceTemplates'
 import ValidationSummary from '../components/ui/ValidationSummary'
 import { emitAppEvent } from '../lib/notify'
 import { sortRows, dateSortValue, type SortDirection } from '../lib/export'
@@ -1176,10 +1179,15 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
   const [futureDateAllowed, setFutureDateAllowed] = useState(false)
   const toast = useToast()
   const [vendors, setVendors] = useState<Array<{ id: string; name: string }>>([])
+  const [invoiceTemplates, setInvoiceTemplates] = useState<InvoiceTemplate[]>([])
+  const [scanOpen, setScanOpen] = useState(false)
+  const [scanResult, setScanResult] = useState<InvoiceExtraction | null>(null)
 
   useEffect(() => {
     if (!open) return
     setShowErrors(false)
+    setScanOpen(false)
+    setScanResult(null)
     setEntryDate(todayCalendarYmd())
     setSerialOverride(invoice?.serial_no ?? null)
     const initialServices = invoice ? invoiceServiceDrafts(invoice) : [emptyInvoiceServiceDraft()]
@@ -1247,6 +1255,7 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
           if (key === 'duplicate_check') setDuplicateCheck(value === 'true')
           if (key === 'maximum_invoice_amount') setMaxInvoiceAmount(Number(value) || undefined)
           if (key === 'future_date_allowed') setFutureDateAllowed(value === 'true')
+          if (key === 'invoice_extraction_templates') setInvoiceTemplates(parseInvoiceTemplateLibrary(value).templates)
         }
       })
       .catch(() => {
@@ -1267,6 +1276,36 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
         ? contractUtilization(allInvoices, toContractLite(selectedContract), selectedContract.id, invoice?.id)
         : null,
     [allInvoices, selectedContract, invoice?.id],
+  )
+
+  const scanContracts = useMemo<ContractLite[]>(() => {
+    if (fullContracts.length > 0) return fullContracts.map(toContractLite)
+    return contracts.map((contract) => ({
+      id: contract.id,
+      contract_no: contract.contract_no,
+      value: 0,
+      start_date: null,
+      end_date: null,
+      vendor: vendorNameOf(contract, '') || null,
+      service: contract.service,
+      status: null,
+      services: [],
+    }))
+  }, [fullContracts, contracts])
+
+  const scanOptions = useMemo<InvoiceExtractionOptions>(
+    () => ({
+      contracts: scanContracts,
+      matrix,
+      existingInvoices: allInvoices,
+      excludeInvoiceId: invoice?.id,
+      maxInvoiceAmount,
+      futureDateAllowed,
+      today: todayCalendarYmd(),
+      templates: invoiceTemplates,
+      vendorId: form.vendor_id || selectedContract?.vendor_id || null,
+    }),
+    [scanContracts, matrix, allInvoices, invoice?.id, maxInvoiceAmount, futureDateAllowed, invoiceTemplates, form.vendor_id, selectedContract?.vendor_id],
   )
   const draftAmount = serviceDraftTotal(services)
   const issues = useMemo(
@@ -1417,6 +1456,30 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
     }))
   }
 
+  const applyScan = (result: InvoiceExtraction) => {
+    const extractedContractId = result.fields.contract_id
+    const contractExists = extractedContractId
+      ? fullContracts.some((contract) => contract.id === extractedContractId) || contracts.some((contract) => contract.id === extractedContractId)
+      : false
+    const contractId = extractedContractId && contractExists ? extractedContractId : form.contract_id
+    const matchedContract = fullContracts.find((contract) => contract.id === contractId)
+    setScanResult(result)
+    setForm((f) => ({
+      ...f,
+      invoice_no: result.fields.invoice_no ?? f.invoice_no,
+      invoice_date: result.fields.invoice_date ?? f.invoice_date,
+      contract_id: contractId,
+      item_no: result.fields.item_no ?? f.item_no,
+      remarks: result.fields.remarks ?? f.remarks,
+      vendor_id: matchedContract?.vendor_id ?? f.vendor_id,
+    }))
+    if (result.services.length > 0) changeServices(result.services)
+    toast.success(
+      'Document scan applied',
+      `${result.services.length} service line${result.services.length === 1 ? '' : 's'} filled. Review every field before saving.`,
+    )
+  }
+
   return (
     <Modal
       open={open}
@@ -1458,6 +1521,31 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
       <div id="invoice-form" className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         {/* Main column — fields follow the order they are filled in */}
         <div className="space-y-4 lg:col-span-3">
+          <div className="glass flex flex-wrap items-center justify-between gap-3 p-4">
+            <span className="flex min-w-0 items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]">
+                <ScanLine size={17} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-bold">Auto-fill from documents</span>
+                <span className="block text-xs text-[var(--text-muted)]">
+                  Add the invoice, contract, survey report or scanned copies. Fields are extracted, matched and checked before you save.
+                </span>
+                {scanResult && (
+                  <span className="mt-1 block text-[0.65rem] font-semibold text-[var(--accent-3)]">
+                    {scanResult.documents.length} document{scanResult.documents.length === 1 ? '' : 's'} applied ·{' '}
+                    {Math.round(scanResult.confidence * 100)}% confidence ·{' '}
+                    {scanResult.anomalies.filter((anomaly) => anomaly.severity !== 'info').length} check
+                    {scanResult.anomalies.filter((anomaly) => anomaly.severity !== 'info').length === 1 ? '' : 's'} to review
+                  </span>
+                )}
+              </span>
+            </span>
+            <Button type="button" size="sm" variant={scanResult ? 'ghost' : 'primary'} onClick={() => setScanOpen(true)} disabled={saving}>
+              <ScanLine size={14} /> {scanResult ? 'Review scan' : 'Scan documents'}
+            </Button>
+          </div>
+
           <div className="glass p-5">
             <div className="section-title">Invoice Details</div>
             <div className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
@@ -1639,6 +1727,15 @@ function InvoiceFormModal({ open, invoice, contracts, onClose, onSaved }: Invoic
           </span>
         </div>
       )}
+
+      <InvoiceDocumentScanner
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        onApply={applyScan}
+        options={scanOptions}
+        initialResult={scanResult}
+        archiveDefaults={{ serialNo: generatedSerial, invoiceNo: form.invoice_no, entryDate: processingDate }}
+      />
     </Modal>
   )
 }

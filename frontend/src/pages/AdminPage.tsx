@@ -30,6 +30,8 @@ import { DEFAULT_PO_CONFIG } from '../lib/poBlueprint'
 import { DEFAULT_PO_TEMPLATE_ID } from '../lib/poTemplates'
 import MailTemplatesPanel from '../components/mail/MailTemplatesPanel'
 import PoTemplatePanel from '../components/admin/PoTemplatePanel'
+import InvoiceTemplatePanel from '../components/admin/InvoiceTemplatePanel'
+import ArchiveAccessPanel from '../components/admin/ArchiveAccessPanel'
 
 interface Setting { key: string; value: string }
 interface VendorEmail {
@@ -103,7 +105,9 @@ const WORKFLOW_KEYS = ['auto_approve_limit', 'require_second_approval', 'approva
 const ALERT_KEYS = ['alert_budget_breach', 'alert_pending_aging', 'alert_contract_expiry', 'alert_threshold_pct', 'digest_email'] as const
 const MAIL_KEYS = ['followup_template', 'discrepancy_template'] as const
 const PO_KEYS = ['po_template', 'po_templates', 'po_template_default'] as const
-const HIDDEN_KEYS = ['email_templates'] as const
+const TEMPLATE_KEYS = ['invoice_extraction_templates'] as const
+const ADMIN_PANEL_KEYS = [...PO_KEYS, ...TEMPLATE_KEYS]
+const HIDDEN_KEYS = ['email_templates', 'archive_settings'] as const
 
 const SETTING_META: Record<string, { label: string; hint?: string; rows?: number }> = {
   cost_center: { label: 'Default cost center' },
@@ -136,11 +140,12 @@ const SETTING_DEFAULTS: Record<string, string> = {
   po_template: JSON.stringify(DEFAULT_PO_CONFIG),
   po_templates: '',
   po_template_default: DEFAULT_PO_TEMPLATE_ID,
+  invoice_extraction_templates: '',
 }
 
 function mergeSettings(loaded: Setting[]): Setting[] {
   const map = new Map(loaded.map((s) => [s.key, s.value]))
-  const known: string[] = [...COMPANY_KEYS, ...RULE_KEYS, ...MAIL_KEYS, ...PO_KEYS]
+  const known: string[] = [...COMPANY_KEYS, ...RULE_KEYS, ...MAIL_KEYS, ...ADMIN_PANEL_KEYS]
   const out: Setting[] = known.map((key) => ({ key, value: map.get(key) ?? SETTING_DEFAULTS[key] ?? '' }))
   for (const s of loaded) {
     if (s.key === 'yearly_budgets') continue
@@ -234,6 +239,8 @@ export default function AdminPage() {
            { id: 'settings', label: 'Company rules' },
            { id: 'mail', label: 'Mail templates' },
            { id: 'po', label: 'PO template' },
+           { id: 'variants', label: 'Invoice variants' },
+           { id: 'archive', label: 'Archive & access' },
          ]}
          active={tab}
          onChange={setTab}
@@ -274,6 +281,10 @@ export default function AdminPage() {
       )}
       {tab === 'mail' && <MailTemplatesPanel />}
       {tab === 'po' && <PoTemplatePanel settings={settings} setSettings={setSettings} />}
+      {tab === 'variants' && (
+        <InvoiceTemplatePanel settings={settings} setSettings={setSettings} vendors={vendors} matrix={matrix} products={products} />
+      )}
+      {tab === 'archive' && <ArchiveAccessPanel />}
     </div>
   )
 }
@@ -1427,7 +1438,7 @@ function SettingsPanel({
   const toast = useToast()
   const visible = mail ? settings.filter((s) => keys.includes(s.key)) : [
     ...settings.filter((s) => keys.includes(s.key)),
-    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !PO_KEYS.includes(s.key as typeof PO_KEYS[number]) && !HIDDEN_KEYS.includes(s.key as typeof HIDDEN_KEYS[number]) && !WORKFLOW_KEYS.includes(s.key as typeof WORKFLOW_KEYS[number]) && !ALERT_KEYS.includes(s.key as typeof ALERT_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
+    ...settings.filter((s) => !COMPANY_KEYS.includes(s.key as typeof COMPANY_KEYS[number]) && !RULE_KEYS.includes(s.key as typeof RULE_KEYS[number]) && !MAIL_KEYS.includes(s.key as typeof MAIL_KEYS[number]) && !ADMIN_PANEL_KEYS.includes(s.key as typeof ADMIN_PANEL_KEYS[number]) && !HIDDEN_KEYS.includes(s.key as typeof HIDDEN_KEYS[number]) && !WORKFLOW_KEYS.includes(s.key as typeof WORKFLOW_KEYS[number]) && !ALERT_KEYS.includes(s.key as typeof ALERT_KEYS[number]) && s.key !== 'yearly_budgets' && s.key !== 'financial_year' && s.key !== 'fy_accrual_overrides'),
   ]
 
   const setSetting = (key: string, value: string) =>

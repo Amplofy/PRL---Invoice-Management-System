@@ -13,7 +13,7 @@ settingsRouter.get('/', authRequired, async (_req, res, next) => {
     if (error) {
       throw new Error(`Failed to load settings: ${error?.message}`)
     }
-    const settings = (data ?? []).filter((row) => (row as { key?: string }).key !== 'fy_lock_password')
+    const settings = (data ?? []).filter((row) => !['fy_lock_password', 'archive_settings'].includes((row as { key?: string }).key ?? ''))
     res.json({ settings })
   } catch (err) {
     next(err)
@@ -29,7 +29,7 @@ settingsRouter.put('/', authRequired, requireRole('admin'), async (req, res, nex
     }
     let updated = 0
     for (const entry of entries) {
-      if (!entry?.key || entry.key === 'fy_lock_password') continue
+      if (!entry?.key || entry.key === 'fy_lock_password' || entry.key === 'archive_settings') continue
       await upsertSetting(entry.key, String(entry.value ?? '').slice(0, 200_000))
       updated++
     }

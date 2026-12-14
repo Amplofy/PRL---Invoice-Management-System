@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Upload, FileSpreadsheet, FileText, AlertTriangle, CheckCircle2, ArrowLeft, ArrowRight,
-  Table2, Wand2, EyeOff, Copy, History, Clock, ShieldCheck, XCircle, RefreshCw, Sparkles, Layers,
+  Table2, Wand2, EyeOff, Copy, History, Clock, ShieldCheck, XCircle, RefreshCw, Sparkles, Layers, Archive, Database, Loader2, HardDrive, Server,
 } from 'lucide-react'
 import { apiPost, apiGet } from '../lib/api'
 import { useToast } from '../components/ui/Toast'
@@ -10,9 +10,13 @@ import GlassCard from '../components/ui/GlassCard'
 import Button from '../components/ui/Button'
 import MappingTable from '../components/ui/MappingTable'
 import ImportLibrary from '../components/import/ImportLibrary'
+import ArchiveDestinationPanel from '../components/archive/ArchiveDestinationPanel'
 import { getImportFileLink, uploadImportFile, type ImportLibraryFile } from '../lib/importLibrary'
+import { createArchiveSelection, fetchArchiveConfig, saveArchiveFiles, type ArchiveConfig, type ArchiveRecordType, type ArchiveSaveResult, type ArchiveSelection } from '../lib/archive'
+import { buildArchiveFileName } from '../lib/archiveNaming'
 import { Select } from '../components/ui/Field'
 import { useAuth, isAdmin } from '../lib/auth'
+import { isDemoMode } from '../lib/supabase'
 import {
   readImportWorkbook, detectHeaderRow, buildColumns, dataRows, type ParsedWorkbook, type SourceColumn,
 } from '../lib/importParser'
@@ -52,6 +56,13 @@ export default function ImportPage() {
   const [parsing, setParsing] = useState(false)
   const [parseNote, setParseNote] = useState('')
   const [saveToLibrary, setSaveToLibrary] = useState(true)
+  const [archive, setArchive] = useState<ArchiveSelection>(() => createArchiveSelection())
+  const [sourceFile, setSourceFile] = useState<File | null>(null)
+  const [detectAction, setDetectAction] = useState<'import' | 'archive'>('import')
+  const [archiveSaving, setArchiveSaving] = useState(false)
+  const [archiveSaved, setArchiveSaved] = useState<ArchiveSaveResult | null>(null)
+  const [saveTarget, setSaveTarget] = useState<'device' | 'server'>('server')
+  const [archiveConfig, setArchiveConfig] = useState<ArchiveConfig | null>(null)
   const [libraryFolderId, setLibraryFolderId] = useState('')
   const [libraryRefresh, setLibraryRefresh] = useState(0)
   const [wb, setWb] = useState<ParsedWorkbook | null>(null)
@@ -117,6 +128,8 @@ export default function ImportPage() {
     }
   }
   const fileRef = useRef<HTMLInputElement>(null)
+  const libraryCopyPendingRef = useRef(false)
+  const libraryCopyDoneRef = useRef(false)
   const toast = useToast()
   const { user } = useAuth()
   const admin = isAdmin(user?.role)
@@ -136,10 +149,51 @@ export default function ImportPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [admin])
 
+  useEffect(() => {
+    const recordType: ArchiveRecordType = type === 'invoices' ? 'invoice' : type === 'contracts' ? 'contract' : 'vendor'
+    setArchive((current) => (current.meta.recordType === recordType ? current : { ...current, meta: { ...current.meta, recordType } }))
+  }, [type])
+
+  useEffect(() => {
+    if (step !== 2 || detectAction !== 'archive') return
+    let active = true
+    fetchArchiveConfig()
+      .then((config) => {
+        if (!active) return
+        setArchiveConfig(config)
+        if (config.allowLocalSave === false) setSaveTarget('server')
+        else if (config.canSave === false) setSaveTarget('device')
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [step, detectAction])
+
   const aliasesForType = (target: ImportType) => {
     const set = new Set<string>()
     for (const el of IMPORT_SCHEMAS[target]) for (const a of el.aliases) set.add(norm(a))
     return set
+  }
+
+  const saveLibraryCopy = async (targetType: ImportType) => {
+    if (!libraryCopyPendingRef.current || libraryCopyDoneRef.current || !sourceFile) return
+    libraryCopyDoneRef.current = true
+    if (!/\.(?:csv|xlsx|pdf)$/i.test(sourceFile.name)) {
+      toast.info('Scanned image parsed locally', 'Images are not copied to the import library; only the extracted rows are used.')
+      return
+    }
+    try {
+      const saved = await uploadImportFile(sourceFile, libraryFolderId || null, targetType)
+      setLibraryRefresh((value) => value + 1)
+      if (saved.validation.rowCount === 0) {
+        toast.info('Validated copy saved without rows', 'The server could not read rows from this scan. The local OCR rows are ready for mapping.')
+      } else {
+        toast.success('Validated copy saved', `${saved.validation.rowCount.toLocaleString()} rows · ${saved.file.name}`)
+      }
+    } catch (e) {
+      toast.info('Library copy skipped', `${(e as Error).message} The parsed rows are still available for review.`)
+    }
   }
 
   const initMapping = (
@@ -171,6 +225,7 @@ export default function ImportPage() {
       setMapping(candidate?.mapping ?? autoMap(cols, targetSchema))
       setTemplateNote(candidate ? `Auto-mapped from the detected ${candidate.label.toLowerCase()} layout.` : null)
     }
+    void saveLibraryCopy(targetType)
     setStep(3)
   }
 
@@ -178,6 +233,13 @@ export default function ImportPage() {
     setParsing(true)
     setImportResult(null)
     setWb(null)
+    setSourceFile(file)
+    setDetectAction('import')
+    setArchiveSaved(null)
+    setSaveTarget('server')
+    setArchiveConfig(null)
+    libraryCopyPendingRef.current = saveCopy && saveToLibrary
+    libraryCopyDoneRef.current = false
     setFileName(file.name)
     setParseNote('Reading file…')
     try {
@@ -191,36 +253,13 @@ export default function ImportPage() {
         }
       })
       const detection = detectImport(parsed)
-      const storable = /\.(?:csv|xlsx|pdf)$/i.test(file.name)
-      if (saveCopy && saveToLibrary) {
-        if (!storable) {
-          toast.info('Scanned image parsed locally', 'Images are not copied to the import library; only the extracted rows are used.')
-        } else {
-          try {
-            const saved = await uploadImportFile(file, libraryFolderId || null, detection.best?.type ?? type)
-            setLibraryRefresh((value) => value + 1)
-            if (saved.validation.rowCount === 0) {
-              toast.info('Validated copy saved without rows', 'The server could not read rows from this scan. The local OCR rows are ready for mapping.')
-            } else {
-              toast.success('Validated copy saved', `${saved.validation.rowCount.toLocaleString()} rows · ${saved.file.name}`)
-            }
-          } catch (e) {
-            toast.info('Library copy skipped', `${(e as Error).message} The parsed rows are still available for review.`)
-          }
-        }
-      }
       setWb(parsed)
       setSheetMatches(detection.sheets)
       const usable = parsed.sheets.filter((s) => s.matrix.length > 0)
       if (usable.length === 0) {
-        toast.error('Nothing to import', 'The workbook contains no readable rows.')
-        return
+        toast.info('No readable rows', 'You can still save the original file to the record-keeping archive on the next step.')
       }
-      if (usable.length > 1) {
-        setStep(2)
-      } else {
-        initMapping(parsed, detection.sheetIndex, detection.best?.type ?? type, detection.best ?? undefined)
-      }
+      setStep(2)
     } catch (e) {
       toast.error('Could not read file', (e as Error).message)
     } finally {
@@ -386,9 +425,63 @@ export default function ImportPage() {
     }
   }
 
+  const saveSourceFile = async () => {
+    if (!sourceFile) {
+      toast.error('No file to save', 'Choose the source file again.')
+      return
+    }
+    if (saveTarget === 'device') {
+      const name = buildArchiveFileName(archive.meta, sourceFile.name)
+      const url = URL.createObjectURL(sourceFile)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = name
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      setArchiveSaved({
+        folderPath: 'This device',
+        rootLabel: 'This device',
+        files: [{ name, path: name, sizeBytes: sourceFile.size, createdAt: new Date().toISOString() }],
+      })
+      toast.success('File downloaded', name)
+      return
+    }
+    if (archiveConfig?.canSave === false) {
+      toast.error('Archive save is not allowed', 'Your account can view the archive but cannot save files.')
+      return
+    }
+    setArchiveSaving(true)
+    try {
+      const saved = await saveArchiveFiles([sourceFile], archive.folderPath, archive.meta)
+      setArchiveSaved(saved)
+      if (isDemoMode()) {
+        toast.success('Demo archive updated', 'Simulated only — no file was written to the admin root path.')
+      } else {
+        toast.success(
+          'Source file archived',
+          `${saved.files.map((entry) => entry.name).join(', ')} · ${saved.folderPath || 'root'}`,
+        )
+      }
+    } catch (e) {
+      toast.error('Could not archive source file', (e as Error).message)
+    } finally {
+      setArchiveSaving(false)
+    }
+  }
+
   const reset = () => {
     setStep(1)
     setWb(null)
+    setSourceFile(null)
+    setDetectAction('import')
+    setArchiveSaved(null)
+    setArchiveSaving(false)
+    setSaveTarget('server')
+    setArchiveConfig(null)
+    libraryCopyPendingRef.current = false
+    libraryCopyDoneRef.current = false
     setFileName('')
     setColumns([])
     setRows([])
@@ -408,6 +501,10 @@ export default function ImportPage() {
   const cleanCount = canonical.filter((r) => r.errors.length === 0).length
   const shown = showInvalidOnly ? canonical.filter((r) => r.errors.length > 0) : canonical
   const hiddenCols = columns.filter((c) => c.hidden)
+  const archiveSaveAccess = archiveConfig?.access === undefined || archiveConfig.access === 'save'
+  const archiveViewOnly = archiveConfig?.access === 'view'
+  const localSaveAllowed = archiveConfig?.allowLocalSave !== false && archiveSaveAccess
+  const serverSaveAllowed = archiveConfig?.canSave !== false && archiveSaveAccess
 
   return (
     <div className="space-y-5">
@@ -589,39 +686,181 @@ export default function ImportPage() {
         <GlassCard className="pop-in p-5">
           <div className="section-title">
             <Table2 size={15} className="mr-1.5 inline text-[var(--accent)]" />
-            Select worksheet · {fileName}
+            Detect · {fileName}
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {wb.sheets.map((s, i) => {
-              const match = sheetMatches[i]
-              const best = match?.best
-              const recommended = (best?.score ?? 0) >= 60
-              return (
+          <p className="mt-1 max-w-3xl text-xs text-[var(--text-muted)]">
+            Choose whether to import the detected rows into the master database, or keep the original file without importing anything — on the server archive or this device.
+          </p>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              aria-pressed={detectAction === 'import'}
+              onClick={() => setDetectAction('import')}
+              className={`rounded-xl border p-4 text-left transition ${
+                detectAction === 'import'
+                  ? 'border-[var(--accent)] bg-[var(--surface-hover)]'
+                  : 'border-[var(--border)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <span className="flex items-center gap-2 text-sm font-bold">
+                <Database size={15} className="text-[var(--accent)]" /> Import data
+                {detectAction === 'import' && <CheckCircle2 size={14} className="ml-auto text-[var(--ok)]" />}
+              </span>
+              <span className="mt-1 block text-xs text-[var(--text-muted)]">
+                Detect a worksheet, map columns, review and commit the rows to the master database.
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={detectAction === 'archive'}
+              onClick={() => setDetectAction('archive')}
+              className={`rounded-xl border p-4 text-left transition ${
+                detectAction === 'archive'
+                  ? 'border-[var(--accent)] bg-[var(--surface-hover)]'
+                  : 'border-[var(--border)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <span className="flex items-center gap-2 text-sm font-bold">
+                <Archive size={15} className="text-[var(--accent)]" /> Save file as-is
+                {detectAction === 'archive' && <CheckCircle2 size={14} className="ml-auto text-[var(--ok)]" />}
+              </span>
+              <span className="mt-1 block text-xs text-[var(--text-muted)]">
+                Keep the original file with a unique name. No rows are imported.
+              </span>
+            </button>
+          </div>
+
+          {detectAction === 'import' ? (
+            <div className="mt-4">
+              <div className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">Select worksheet</div>
+              {wb.sheets.length > 0 ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {wb.sheets.map((s, i) => {
+                    const match = sheetMatches[i]
+                    const best = match?.best
+                    const recommended = (best?.score ?? 0) >= 60
+                    return (
+                      <button
+                        key={s.name}
+                        disabled={s.matrix.length === 0}
+                        onClick={() => initMapping(wb, i, best?.type ?? type, best ?? undefined)}
+                        className={`rounded-xl border p-4 text-left transition hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
+                          recommended ? 'border-[var(--accent)]' : 'border-[var(--border)]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-bold">{s.name}</span>
+                          {best && <span className="badge badge-info">{best.label} · {best.score}%</span>}
+                        </div>
+                        <div className="mt-1 text-xs text-[var(--text-muted)]">
+                          {s.matrix.length} rows{s.hiddenCols.length > 0 ? ` · ${s.hiddenCols.length} hidden cols` : ''}
+                          {best ? ` · header row ${best.headerRow + 1}` : ''}
+                        </div>
+                        {recommended && (
+                          <div className="mt-2 inline-flex items-center gap-1 text-[0.68rem] font-semibold text-[var(--accent)]">
+                            <Sparkles size={11} /> Recommended target
+                          </div>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+                  No readable tables were found. Choose <b>Save file as-is</b> to keep the original file.
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {isDemoMode() && (
+                <div className="rounded-xl border border-[color-mix(in_srgb,var(--warn)_35%,var(--border))] bg-[color-mix(in_srgb,var(--warn)_7%,transparent)] px-3 py-2 text-xs text-[var(--text-muted)]">
+                  <span className="font-bold text-[var(--warn)]">Demo mode:</span> server-archive saves are simulated in this browser and are not written to the admin root path. Use <span className="font-semibold">This device</span> for a real download.
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
-                  key={s.name}
-                  disabled={s.matrix.length === 0}
-                  onClick={() => initMapping(wb, i, best?.type ?? type, best ?? undefined)}
-                  className={`rounded-xl border p-4 text-left transition hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
-                    recommended ? 'border-[var(--accent)]' : 'border-[var(--border)]'
+                  type="button"
+                  aria-pressed={saveTarget === 'device'}
+                  disabled={!localSaveAllowed}
+                  onClick={() => setSaveTarget('device')}
+                  className={`rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    saveTarget === 'device'
+                      ? 'border-[var(--accent)] bg-[var(--surface-hover)]'
+                      : 'border-[var(--border)] hover:border-[var(--accent)]'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-bold">{s.name}</span>
-                    {best && <span className="badge badge-info">{best.label} · {best.score}%</span>}
-                  </div>
-                  <div className="mt-1 text-xs text-[var(--text-muted)]">
-                    {s.matrix.length} rows{s.hiddenCols.length > 0 ? ` · ${s.hiddenCols.length} hidden cols` : ''}
-                    {best ? ` · header row ${best.headerRow + 1}` : ''}
-                  </div>
-                  {recommended && (
-                    <div className="mt-2 inline-flex items-center gap-1 text-[0.68rem] font-semibold text-[var(--accent)]">
-                      <Sparkles size={11} /> Recommended target
-                    </div>
-                  )}
+                  <span className="flex items-center gap-2 text-sm font-bold">
+                    <HardDrive size={15} className="text-[var(--accent)]" /> This device
+                    {saveTarget === 'device' && <CheckCircle2 size={14} className="ml-auto text-[var(--ok)]" />}
+                  </span>
+                  <span className="mt-1 block text-xs text-[var(--text-muted)]">
+                    Download the original file with the generated name. Nothing is uploaded.
+                  </span>
                 </button>
-              )
-            })}
-          </div>
+                <button
+                  type="button"
+                  aria-pressed={saveTarget === 'server'}
+                  disabled={!serverSaveAllowed}
+                  onClick={() => setSaveTarget('server')}
+                  className={`rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    saveTarget === 'server'
+                      ? 'border-[var(--accent)] bg-[var(--surface-hover)]'
+                      : 'border-[var(--border)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 text-sm font-bold">
+                    <Server size={15} className="text-[var(--accent)]" /> Server archive
+                    {saveTarget === 'server' && <CheckCircle2 size={14} className="ml-auto text-[var(--ok)]" />}
+                  </span>
+                  <span className="mt-1 block text-xs text-[var(--text-muted)]">
+                    {archiveConfig?.rootLabel ?? 'Folder configured by the administrator'} · original file.
+                  </span>
+                </button>
+              </div>
+
+              <ArchiveDestinationPanel
+                value={archive}
+                onChange={setArchive}
+                files={sourceFile ? [sourceFile] : []}
+                localOnly={saveTarget === 'device'}
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={saveSourceFile}
+                  disabled={
+                    archiveSaving ||
+                    !sourceFile ||
+                    (saveTarget === 'device' ? !localSaveAllowed : !serverSaveAllowed || !archive.enabled)
+                  }
+                >
+                  {archiveSaving ? <Loader2 size={14} className="animate-spin" /> : saveTarget === 'device' ? <HardDrive size={14} /> : <Archive size={14} />}
+                  {archiveSaving ? 'Saving…' : saveTarget === 'device' ? 'Download file' : 'Save to server archive'}
+                </Button>
+                {archiveViewOnly && <span className="text-xs text-[var(--text-muted)]">Your account can view the archive but cannot save files.</span>}
+                {!localSaveAllowed && !serverSaveAllowed && !archiveViewOnly && <span className="text-xs text-[var(--text-muted)]">Your account has no archive save access. Ask an administrator for permission.</span>}
+                {saveTarget === 'device' && !localSaveAllowed && archiveSaveAccess && <span className="text-xs text-[var(--text-muted)]">Local downloads are disabled by the administrator.</span>}
+                {saveTarget === 'server' && !serverSaveAllowed && archiveSaveAccess && <span className="text-xs text-[var(--text-muted)]">Your account can view the archive but cannot save files.</span>}
+                {saveTarget === 'server' && serverSaveAllowed && !archive.enabled && <span className="text-xs text-[var(--text-muted)]">Enable the archive option above to save.</span>}
+              </div>
+
+              {archiveSaved && (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-xs">
+                  <div className="font-bold text-[var(--ok)]">
+                    {archiveSaved.folderPath === 'This device' ? 'Downloaded to this device' : `Saved to ${archiveSaved.folderPath || 'root'}`}
+                  </div>
+                  <div className="mt-1 break-all text-[var(--text-muted)]">{archiveSaved.files.map((entry) => entry.name).join(', ')}</div>
+                  <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={reset}>
+                    Start another import
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </GlassCard>
       )}
 

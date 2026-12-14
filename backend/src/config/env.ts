@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import path from 'node:path'
 
 export type Env = {
   SUPABASE_URL: string
@@ -12,6 +13,8 @@ export type Env = {
   ALLOW_AUTH_AUTO_PROVISION: boolean
   UPSTASH_REDIS_REST_URL: string
   UPSTASH_REDIS_REST_TOKEN: string
+  ARCHIVE_ROOT: string
+  ARCHIVE_LABEL: string
 }
 
 function required(name: string): string {
@@ -36,4 +39,6 @@ export const env: Env = {
   ALLOW_AUTH_AUTO_PROVISION: ['1', 'true', 'yes', 'on'].includes(autoProvision),
   UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL || '',
   UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN || '',
+  ARCHIVE_ROOT: process.env.ARCHIVE_ROOT || path.resolve(process.cwd(), 'archive'),
+  ARCHIVE_LABEL: process.env.ARCHIVE_LABEL || 'PRL Records Server',
 }
